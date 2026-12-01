@@ -3,9 +3,8 @@
 	import type { TournamentState, BracketMatch, BracketState, Entrant } from '$lib/types/tournament';
 	import BracketView from '$lib/components/BracketView.svelte';
 	import { Button } from '$lib/components/ui/button';
-	import { Badge } from '$lib/components/ui/badge';
 	import { computeWaves, getWaveSummary } from '$lib/waves';
-	import { isAllToMainMode, modeLabel } from '$lib/modes';
+	import { isAllToMainMode, isSplitStartMode, modeLabel } from '$lib/modes';
 	import { pollTournament } from '$lib/client/tournament-poll';
 
 	let tournament = $state<TournamentState | null>(null);
@@ -245,7 +244,21 @@
 		return match.round === -maxLR;
 	}
 
+	/** Whether a set is best of 5 unless the TO says otherwise in the report modal. */
+	function defaultsToBo5(match: BracketMatch, bracket: BracketState, bracketName: 'main' | 'redemption'): boolean {
+		// Experimental #2: redemption is all best of 3, and main only goes to best of 5
+		// for winners finals, losers finals and grand finals (with the reset).
+		if (isSplitStartMode(tournament?.mode)) return bracketName === 'main' && isFinalsMatch(match, bracket);
+		return bracketName === 'main' ? isTop8Match(match, bracket) : isFinalsMatch(match, bracket);
+	}
+
+	/** Set by the BO3/BO5 switch in the report modal; null means use the default for the set. */
+	let bo5Override = $state<boolean | null>(null);
+
 	function openReport(match: BracketMatch) {
+		// Fixing a result: open on the length it was actually played at.
+		const games = Math.max(match.topScore ?? 0, match.bottomScore ?? 0);
+		bo5Override = match.winnerId && games === 3 ? true : match.winnerId && games === 2 ? false : null;
 		reportingMatch = match;
 		reportWinnerId = match.winnerId ?? '';
 		reportScore = '';
@@ -771,7 +784,7 @@
 				{@const top = getEntrant(reportingMatch.topPlayerId)}
 				{@const bot = getEntrant(reportingMatch.bottomPlayerId)}
 				{@const isTop8 = bracket ? isTop8Match(reportingMatch, bracket) : false}
-				{@const isBo5 = activeBracket === 'main' ? isTop8 : (bracket ? isFinalsMatch(reportingMatch, bracket) : false)}
+				{@const isBo5 = bo5Override ?? (bracket ? defaultsToBo5(reportingMatch, bracket, activeBracket) : false)}
 				{@const showChars = isTop8 || isBo5}
 
 				<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
@@ -781,9 +794,16 @@
 								<h3 class="text-base font-semibold text-foreground">Report Match</h3>
 								<p class="text-sm text-muted-foreground mt-0.5 truncate">{top?.gamerTag ?? '?'} vs {bot?.gamerTag ?? '?'}</p>
 							</div>
-							<Badge variant={isBo5 ? 'default' : 'secondary'}>
-								{isBo5 ? 'BO5' : 'BO3'}
-							</Badge>
+							<!-- Switch the length of this one set; the score picked so far no longer fits. -->
+							<div class="flex shrink-0 overflow-hidden rounded-md border border-border text-xs font-semibold" role="group" aria-label="Set length">
+								{#each [false, true] as five}
+									<button type="button" aria-pressed={isBo5 === five}
+										onclick={() => { if (isBo5 !== five) { bo5Override = five; reportScore = ''; } }}
+										class="px-2 py-1 transition-colors {isBo5 === five ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}">
+										{five ? 'BO5' : 'BO3'}
+									</button>
+								{/each}
+							</div>
 						</div>
 
 						<!-- Step 1: Pick winner -->
