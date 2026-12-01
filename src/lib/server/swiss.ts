@@ -1544,48 +1544,90 @@ export function getEliminatedPlayers(matches: BracketMatch[]): string[] {
 }
 
 /**
- * Split-start main bracket: redemption can be built once every losers match up to the
- * cutoff round is decided.
+ * Split-start main bracket: who plays redemption, and on which side they start.
+ *
+ * Membership goes by record, not by the round someone went out in: out of main having
+ * played at most two sets (0-1, 1-1 or 0-2). 0-1 starts in redemption losers; 1-1 and 0-2
+ * start in redemption winners. At sizes other than 16 and 32 those records are reached in
+ * different losers rounds (a bye or a late drop-in shifts a player by a round), so going by
+ * round would let in players who went 1-2 and seat most of the field in redemption losers.
+ *
+ * The cutoff round only bounds how long redemption waits: exits after it never count, which
+ * leaves out a top seed who had a bye and then lost two in a row several rounds later.
+ */
+function splitRedemptionExits(
+	main: BracketState
+): { entrantId: string; wins: number; seed: number; startsInWinners: boolean }[] {
+	const cutoff = main.redemptionCutoffRound ?? -1;
+	const records = computeBracketRecords(main.matches);
+	const seedOf = new Map(main.players.map((p) => [p.entrantId, p.seed]));
+	const exits: { entrantId: string; wins: number; seed: number; startsInWinners: boolean }[] = [];
+	for (const m of main.matches) {
+		if (m.round >= 0 || m.round < cutoff) continue;
+		if (!m.winnerId || !m.topPlayerId || !m.bottomPlayerId) continue;
+		const loserId = m.topPlayerId === m.winnerId ? m.bottomPlayerId : m.topPlayerId;
+		const record = records.get(loserId) ?? { wins: 0, losses: 1 };
+		if (record.wins + record.losses > 2) continue;
+		exits.push({
+			entrantId: loserId,
+			wins: record.wins,
+			seed: seedOf.get(loserId) ?? 999,
+			startsInWinners: record.wins + record.losses === 2
+		});
+	}
+	return exits.sort((a, b) =>
+		Number(b.startsInWinners) - Number(a.startsInWinners) || b.wins - a.wins || a.seed - b.seed
+	);
+}
+
+/**
+ * Split-start main bracket: redemption can be built once nobody still in main can go out
+ * with a record that qualifies. A losers match stops mattering when everyone who can reach
+ * it has already played two sets.
  */
 export function isSplitRedemptionReady(main: BracketState): boolean {
 	const cutoff = main.redemptionCutoffRound;
 	if (cutoff === undefined) return false;
+	const matches = main.matches;
+	const records = computeBracketRecords(matches);
+	const setsPlayed = (id: string) => {
+		const r = records.get(id);
+		return r ? r.wins + r.losses : 0;
+	};
+	const live = new Map<string, number>();
 	const memo = new Map<string, number>();
-	return main.matches
-		.filter((m) => m.round < 0 && m.round >= cutoff)
-		.every((m) => !!m.winnerId || liveInputs(main.matches, m, memo) === 0);
+	/** Fewest sets anyone arriving at this match can have played. */
+	function fewestSetsIn(match: BracketMatch): number {
+		const cached = memo.get(match.id);
+		if (cached !== undefined) return cached;
+		let fewest = Infinity;
+		for (const id of [match.topPlayerId, match.bottomPlayerId]) if (id) fewest = Math.min(fewest, setsPlayed(id));
+		for (const f of matches) {
+			if (f.winnerId) continue;
+			const inputs = liveInputs(matches, f, live);
+			// A feeder with one player passes them on without a set being played.
+			if (f.winnerNextMatchId === match.id && inputs >= 1) fewest = Math.min(fewest, fewestSetsIn(f) + (inputs === 2 ? 1 : 0));
+			if (f.loserNextMatchId === match.id && inputs === 2) fewest = Math.min(fewest, fewestSetsIn(f) + 1);
+		}
+		memo.set(match.id, fewest);
+		return fewest;
+	}
+	return matches
+		.filter((m) => m.round < 0 && m.round >= cutoff && !m.winnerId)
+		.every((m) => liveInputs(matches, m, live) < 2 || fewestSetsIn(m) >= 2);
 }
 
-/**
- * Build the redemption bracket for a split-start main bracket.
- *
- * Everyone knocked out by the cutoff round with at most one win plays in it. Those who
- * lasted until the cutoff round start in winners; the earlier exits start in losers, which
- * keeps redemption short enough to finish alongside main.
- */
 export function generateSplitRedemption(
 	main: BracketState,
 	settings?: TournamentSettings,
 	mainOccupiedStations?: Set<number>
 ): BracketState {
-	const cutoff = main.redemptionCutoffRound ?? -1;
-	const records = computeBracketRecords(main.matches);
-	const seedOf = new Map(main.players.map((p) => [p.entrantId, p.seed]));
-
-	const exits: { entrantId: string; exitRound: number; wins: number; seed: number }[] = [];
-	for (const m of main.matches) {
-		if (m.round >= 0 || m.round < cutoff) continue;
-		if (!m.winnerId || !m.topPlayerId || !m.bottomPlayerId) continue;
-		const loserId = m.topPlayerId === m.winnerId ? m.bottomPlayerId : m.topPlayerId;
-		const wins = records.get(loserId)?.wins ?? 0;
-		if (wins > 1) continue;
-		exits.push({ entrantId: loserId, exitRound: -m.round, wins, seed: seedOf.get(loserId) ?? 999 });
-	}
-	exits.sort((a, b) => b.exitRound - a.exitRound || b.wins - a.wins || a.seed - b.seed);
-
+	const exits = splitRedemptionExits(main);
 	const players = exits.map((e, i) => ({ entrantId: e.entrantId, seed: i + 1 }));
-	const lastedToCutoff = exits.filter((e) => e.exitRound === -cutoff).length;
-	const bracket = generateBracket('redemption', players, [], undefined, undefined, lastedToCutoff);
+	const inWinners = exits.filter((e) => e.startsInWinners).length;
+	// Everyone on one side is just an ordinary bracket.
+	const winnersCount = inWinners > 0 && inWinners < players.length ? inWinners : undefined;
+	const bracket = generateBracket('redemption', players, [], undefined, undefined, winnersCount);
 	if (!settings) return bracket;
 	return assignBracketStations(bracket, settings, 'redemption', false, undefined, mainOccupiedStations);
 }

@@ -210,20 +210,54 @@ describe('split-start bracket', () => {
 		expect(red.winnersCount).toBe(8);
 	});
 
-	it('redemption never includes a player with two wins, at any size', () => {
-		for (let n = 16; n <= 36; n++) {
-			const rand = rng(n);
-			const b = playOut(makeBracket(n, Math.ceil(n / 2)), (t, bt) => (rand() < 0.5 ? t : bt));
-			const records = computeBracketRecords(b.matches);
-			const red = generateSplitRedemption(b);
-			expect(red.players.length).toBeGreaterThanOrEqual(4);
-			for (const p of red.players) expect(records.get(p.entrantId)!.wins).toBeLessThanOrEqual(1);
-			// Every bottom-half player who went out with at most one win is in.
-			for (let i = Math.ceil(n / 2) + 1; i <= n; i++) {
-				const r = records.get(`p${i}`)!;
-				if (r.losses >= 1 && r.wins <= 1) expect(red.players.some((p) => p.entrantId === `p${i}`), `p${i} at n=${n}`).toBe(true);
+	it('redemption goes by record at every size: 0-1 in losers, 1-1 and 0-2 in winners', () => {
+		for (let n = 16; n <= 40; n++) {
+			for (const seed of [1, 2, 3, 4]) {
+				const rand = rng(n * 10 + seed);
+				const winners = Math.ceil(n / 2);
+				let atReady: BracketState | undefined;
+				const b = playOut(makeBracket(n, winners), (t, bt) => (rand() < 0.5 ? t : bt), (now) => {
+					if (!atReady && isSplitRedemptionReady(now)) atReady = generateSplitRedemption(now);
+				});
+				const where = `n=${n} run ${seed}`;
+				const records = computeBracketRecords(b.matches);
+				const red = generateSplitRedemption(b);
+				// Built the moment it's ready, it already has everyone it will ever have.
+				expect(atReady?.players, where).toEqual(red.players);
+				expect(red.players.length, where).toBeGreaterThanOrEqual(4);
+				const inWinners = red.winnersCount ?? red.players.length;
+				for (const p of red.players) {
+					const r = records.get(p.entrantId)!;
+					expect(r.wins + r.losses, `${p.entrantId} ${where}`).toBeLessThanOrEqual(2);
+					expect(p.seed <= inWinners, `${p.entrantId} side ${where}`).toBe(r.wins + r.losses === 2);
+				}
+				// Every bottom-half player who went 0-1 or 1-1 is in.
+				for (let i = winners + 1; i <= n; i++) {
+					const r = records.get(`p${i}`)!;
+					if (r.losses >= 1 && r.wins <= 1) expect(red.players.some((p) => p.entrantId === `p${i}`), `p${i} ${where}`).toBe(true);
+				}
+				const done = playOut(red, (t, bt) => (rand() < 0.5 ? t : bt));
+				expect(done.matches.filter((m) => !m.winnerId && (m.topPlayerId || m.bottomPlayerId)), where).toEqual([]);
 			}
 		}
+	});
+
+	it('31 players: a bye in losers round 1 does not pull losers round 3 exits into redemption', () => {
+		// Favourites win everywhere, so the one player with a losers round 1 bye loses their
+		// first set in round 2 and nobody is left who could still qualify in round 3.
+		let b = makeBracket(31, 16);
+		let builtAfterRound = 0;
+		b = playOut(b, favourite, (now) => {
+			if (!builtAfterRound && isSplitRedemptionReady(now)) {
+				builtAfterRound = Math.max(...now.matches.filter((m) => m.round < 0 && m.winnerId && m.topPlayerId && m.bottomPlayerId).map((m) => -m.round));
+			}
+		});
+		expect(builtAfterRound).toBe(2);
+		const red = generateSplitRedemption(b);
+		const records = computeBracketRecords(b.matches);
+		expect(red.players.length).toBe(15);
+		expect(red.winnersCount).toBe(7);
+		expect(red.players.filter((p) => records.get(p.entrantId)!.wins === 0 && records.get(p.entrantId)!.losses === 1).length).toBe(8);
 	});
 });
 
