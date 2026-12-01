@@ -690,7 +690,7 @@
 			{@const mainMatches = tournament.brackets.main.matches}
 			{@const cutoff = tournament.brackets.main.redemptionCutoffRound}
 			{#if cutoff !== undefined}
-				<!-- Split start: redemption waits until nobody can still go out 0-1, 1-1 or 0-2, which is at the cutoff round at the latest. Byes don't count. -->
+				<!-- Split start: redemption waits until nobody can still go out 0-1 or 1-1, which is at the cutoff round at the latest. Byes don't count. -->
 				{@const early = mainMatches.filter((m) => m.round < 0 && m.round >= cutoff && !(m.winnerId && !(m.topPlayerId && m.bottomPlayerId)))}
 				{@const earlyDone = early.filter((m) => m.winnerId).length}
 				<div class="mt-4 rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm text-foreground">
@@ -704,8 +704,8 @@
 						</div>
 					{/if}
 					<p class="mt-2 text-muted-foreground">
-						Redemption bracket generates automatically once nobody can still go out of main 0-1, 1-1 or 0-2
-						(by the end of Losers Round {-cutoff} at the latest). 0-1 starts in redemption losers; 1-1 and 0-2 start in redemption winners.
+						Redemption bracket generates automatically once nobody can still go out of main 0-1 or 1-1
+						(by the end of Losers Round {-cutoff} at the latest). 0-1 starts in redemption losers, 1-1 in redemption winners.
 					</p>
 				</div>
 			{:else}

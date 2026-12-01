@@ -210,7 +210,7 @@ describe('split-start bracket', () => {
 		expect(red.winnersCount).toBe(8);
 	});
 
-	it('redemption goes by record at every size: 0-1 in losers, 1-1 and 0-2 in winners', () => {
+	it('redemption goes by record at every size: 0-1 in losers, 1-1 in winners, nobody else', () => {
 		for (let n = 16; n <= 40; n++) {
 			for (const seed of [1, 2, 3, 4]) {
 				const rand = rng(n * 10 + seed);
@@ -224,12 +224,15 @@ describe('split-start bracket', () => {
 				const red = generateSplitRedemption(b);
 				// Built the moment it's ready, it already has everyone it will ever have.
 				expect(atReady?.players, where).toEqual(red.players);
-				expect(red.players.length, where).toBeGreaterThanOrEqual(4);
-				const inWinners = red.winnersCount ?? red.players.length;
+				expect(red.players.length, where).toBeGreaterThanOrEqual(2);
 				for (const p of red.players) {
 					const r = records.get(p.entrantId)!;
-					expect(r.wins + r.losses, `${p.entrantId} ${where}`).toBeLessThanOrEqual(2);
-					expect(p.seed <= inWinners, `${p.entrantId} side ${where}`).toBe(r.wins + r.losses === 2);
+					// Only players who started in losers, so never more than half the field.
+					expect(Number(p.entrantId.slice(1)), `${p.entrantId} ${where}`).toBeGreaterThan(winners);
+					expect(r.losses, `${p.entrantId} ${where}`).toBe(1);
+					expect(r.wins, `${p.entrantId} ${where}`).toBeLessThanOrEqual(1);
+					// With everyone (or all but one) on one side it's an ordinary bracket and there are no sides.
+					if (red.winnersCount) expect(p.seed <= red.winnersCount, `${p.entrantId} side ${where}`).toBe(r.wins === 1);
 				}
 				// Every bottom-half player who went 0-1 or 1-1 is in.
 				for (let i = winners + 1; i <= n; i++) {
