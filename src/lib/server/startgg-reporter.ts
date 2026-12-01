@@ -434,7 +434,7 @@ async function _doReportBracketMatch(
 	}
 
 	const loserEntrant = winnerEntrant === topEntrant ? botEntrant : topEntrant;
-	const bracketLoserEntrantId = winnerEntrant === topEntrant ? bracketBotEntrantId : bracketTopEntrantId;
+	let bracketLoserEntrantId = winnerEntrant === topEntrant ? bracketBotEntrantId : bracketTopEntrantId;
 	const winnerScore = match.winnerId === match.topPlayerId ? match.topScore : match.bottomScore;
 	const loserScore  = match.winnerId === match.topPlayerId ? match.bottomScore : match.topScore;
 
@@ -473,6 +473,32 @@ async function _doReportBracketMatch(
 					bracketPhaseGroupId = freshPgId;
 					result = await completeSetViaAdminRest(
 						freshPgId,
+						bracketTopEntrantId,
+						bracketBotEntrantId,
+						bracketWinnerEntrantId,
+						winnerScore ?? 2,
+						loserScore ?? 0,
+						match.isDQ ?? false
+					);
+				}
+			}
+			// Still not found: the bracket's entrants may have been re-created since the IDs
+			// were cached (a StartGG reset removes and re-adds them under new IDs). Look the
+			// two players up again by tag and retry once if that gives different IDs.
+			if (!result.ok && result.error?.includes('Set not found')) {
+				const freshEntrants = await fetchAllEntrants(bracketEventId, undefined).catch(() => []);
+				const { translation: fresh, tagMap } = buildTranslation(freshEntrants as BracketEnt[]);
+				const top = tagMap.get(topEntrant.gamerTag.toLowerCase());
+				const bot = tagMap.get(botEntrant.gamerTag.toLowerCase());
+				if (top && bot && (top !== bracketTopEntrantId || bot !== bracketBotEntrantId)) {
+					console.log(`[StartGG] Entrant IDs for the ${_bracketName} bracket were stale — refreshed and retrying`);
+					if (fresh.size > 0) _bracketEntrantCache.set(cacheKey, fresh);
+					bracketTopEntrantId = top;
+					bracketBotEntrantId = bot;
+					bracketWinnerEntrantId = winnerEntrant === topEntrant ? top : bot;
+					bracketLoserEntrantId = winnerEntrant === topEntrant ? bot : top;
+					result = await completeSetViaAdminRest(
+						bracketPhaseGroupId,
 						bracketTopEntrantId,
 						bracketBotEntrantId,
 						bracketWinnerEntrantId,
