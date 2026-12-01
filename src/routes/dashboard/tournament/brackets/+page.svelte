@@ -398,7 +398,13 @@
 	$effect(() => {
 		if (redemptionAutoSyncTried || redemptionSyncing || splitConfirming) return;
 		if (!tournament?.brackets?.redemption || !isAllToMainMode(tournament.mode)) return;
-		if (!tournament.startggEventSlug || tournament.startggSync?.splitConfirmed) return;
+		if (!tournament.startggEventSlug) return;
+		const filling = tournament.brackets.redemption.arrivals?.some((a) => !a.entrantId) ?? false;
+		// A redemption bracket filled from main goes to StartGG once its last player is seated.
+		const waitingToPush = tournament.brackets.redemption.arrivals
+			? !filling && !!tournament.startggSync?.redemptionHeld && !!tournament.startggSync?.splitConfirmed
+			: !tournament.startggSync?.splitConfirmed;
+		if (!waitingToPush) return;
 		redemptionAutoSyncTried = true;
 		syncRedemption();
 	});
@@ -683,6 +689,28 @@
 			{@const failed = redemptionSyncResult.startsWith('Sync failed')}
 			<div class="mt-4 rounded-xl border p-3 text-sm {failed ? 'border-destructive/30 bg-destructive/5 text-destructive' : 'border-success/30 bg-success/5 text-success'}">
 				{redemptionSyncResult}
+			</div>
+		{/if}
+
+		{#if tournament?.brackets?.redemption?.arrivals && (tournament.brackets.redemption.arrivals.some((a) => !a.entrantId) || tournament.startggSync?.redemptionHeld)}
+			{@const arrivals = tournament.brackets.redemption.arrivals}
+			{@const seatedCount = arrivals.filter((a) => a.entrantId).length}
+			<div class="mt-4 rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm text-foreground">
+				<div class="flex items-center justify-between">
+					<p class="font-medium">{modeLabel(tournament.mode)} — Redemption filling</p>
+					<span class="text-xs text-muted-foreground">{seatedCount}/{arrivals.length} players in</span>
+				</div>
+				<div class="mt-2 h-2 rounded-full bg-muted overflow-hidden">
+					<div class="h-full rounded-full bg-primary transition-all" style="width: {Math.round((seatedCount / arrivals.length) * 100)}%"></div>
+				</div>
+				<p class="mt-2 text-muted-foreground">
+					{#if seatedCount < arrivals.length}
+						Players are seated as they go out of main: Losers Round 1 exits in redemption losers, Losers Round 2 exits in redemption winners.
+						A redemption set can be played as soon as both players are in. It goes to StartGG when the last player is seated; results until then are queued.
+					{:else}
+						Everyone is in. Pushing the bracket and the queued results to StartGG.
+					{/if}
+				</p>
 			</div>
 		{/if}
 

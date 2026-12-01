@@ -2,14 +2,20 @@ import type { RequestHandler } from './$types';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import {
 	reportBracketMatch, isGauntletRedemptionReady, generateGauntletRedemption,
-	isSplitRedemptionReady, generateSplitRedemption, assignBracketStations
+	prebuildSplitRedemption, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations
 } from '$lib/server/swiss';
+import type { BracketState } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
 import { reportBracketMatch as reportBracketMatchToStartGG } from '$lib/server/startgg-reporter';
 import { gql, EVENT_PHASES_QUERY, pushBracketSeeding, fetchPhaseGroups, StartGGAuthError } from '$lib/server/startgg';
 import { getTournamentParticipants, updateParticipantEvents } from '$lib/server/startgg-admin';
 import { sendMessage } from '$lib/server/discord';
 import { formatTimingReportForDiscord } from '$lib/server/timing-report';
+
+/** Stations a bracket is playing on right now. */
+function stationsInUse(bracket: BracketState | undefined): Set<number> {
+	return new Set((bracket?.matches ?? []).filter((m) => m.station !== undefined && !m.winnerId).map((m) => m.station!));
+}
 
 /** PATCH — report a bracket match result */
 export const PATCH: RequestHandler = async ({ request, locals }) => {
@@ -75,10 +81,13 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 			if (b) for (const m of b.matches) if (m.isStream) tally([m.topPlayerId, m.bottomPlayerId]);
 		}
 
+		// On a split-start night the two brackets share the room from the first round on,
+		// so neither may take a station the other is playing on.
+		const sharedRoom = tournament.brackets.main.winnersCount !== undefined && !!otherBracket;
 		tournament.brackets[bracketName] = reportBracketMatch(
 			bracket, matchId, winnerId, topCharacters, bottomCharacters, topScore, bottomScore,
 			tournament.settings, bracketName, otherHasStream, gameWinners, isDQ, streamCountByPlayer,
-			tournament.mode
+			tournament.mode, sharedRoom ? stationsInUse(otherBracket) : undefined
 		);
 	} catch (err) {
 		return Response.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 400 });
@@ -87,20 +96,31 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	// Auto-generate the redemption bracket once main's early exits are all known:
 	// the 0-2 / 1-2 players, or for a split start everyone out in losers rounds 1 and 2.
 	const hasAutoRedemption = isAllToMainMode(tournament.mode);
+	const isSplitNight = hasAutoRedemption && tournament.brackets.main.winnersCount !== undefined;
 	let redemptionGenerated = false;
-	if (hasAutoRedemption && bracketName === 'main' && !tournament.brackets.redemption) {
+	// Split start: redemption exists from the start and each early main exit is seated
+	// the moment their set ends.
+	let redemptionSeated = 0;
+	const seatConflicts: string[] = [];
+	if (isSplitNight && bracketName === 'main') {
+		const before = tournament.brackets.redemption ?? prebuildSplitRedemption(tournament.brackets.main);
+		const { bracket: seatedBracket, seated, conflicts } = seatSplitRedemptionArrivals(tournament.brackets.main, before);
+		redemptionSeated = seated;
+		seatConflicts.push(...conflicts);
+		tournament.brackets.redemption = seated
+			? assignBracketStations(seatedBracket, tournament.settings, 'redemption', false, undefined, stationsInUse(tournament.brackets.main), tournament.mode)
+			: seatedBracket;
+	}
+	if (hasAutoRedemption && !isSplitNight && bracketName === 'main' && !tournament.brackets.redemption) {
 		const mainBracket = tournament.brackets.main;
 		const mainMatches = mainBracket.matches;
-		const isSplit = mainBracket.winnersCount !== undefined;
-		if (isSplit ? isSplitRedemptionReady(mainBracket) : isGauntletRedemptionReady(mainMatches)) {
+		if (isGauntletRedemptionReady(mainMatches)) {
 			const mainOccupied = new Set(
 				mainMatches
 					.filter((m) => m.station !== undefined && !m.winnerId)
 					.map((m) => m.station!)
 			);
-			tournament.brackets.redemption = isSplit
-				? generateSplitRedemption(mainBracket, tournament.settings, mainOccupied)
-				: generateGauntletRedemption(mainMatches, tournament.entrants, tournament.settings, mainOccupied);
+			tournament.brackets.redemption = generateGauntletRedemption(mainMatches, tournament.entrants, tournament.settings, mainOccupied);
 			redemptionGenerated = true;
 
 			// Push redemption seeding to StartGG
@@ -272,14 +292,41 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 			fresh.phase = 'completed';
 			fresh.phaseTimestamps = { ...fresh.phaseTimestamps, ...tournament.phaseTimestamps };
 		}
-		if (redemptionGenerated && tournament.brackets.redemption) {
+		if (isSplitNight && bracketName === 'main') {
+			// Seat from the merged main, onto whatever redemption looks like right now: another
+			// report may have seated someone or finished a redemption set while this one ran.
+			const created = !fresh.brackets!.redemption;
+			const base = fresh.brackets!.redemption ?? prebuildSplitRedemption(freshBracket);
+			const { bracket: seatedBracket } = seatSplitRedemptionArrivals(freshBracket, base);
+			fresh.brackets!.redemption = assignBracketStations(
+				seatedBracket, tournament.settings, 'redemption', false, undefined, stationsInUse(freshBracket), tournament.mode
+			);
+			tournament.brackets.redemption = fresh.brackets!.redemption;
+			if (!fresh.startggSync) fresh.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
+			if (created || isAwaitingArrivals(fresh.brackets!.redemption)) fresh.startggSync.redemptionHeld = true;
+		} else if (redemptionGenerated && tournament.brackets.redemption) {
 			fresh.brackets!.redemption = tournament.brackets.redemption;
 			// Reset splitConfirmed so match reports queue until redemption sync completes
 			if (!fresh.startggSync) fresh.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
 			else fresh.startggSync.splitConfirmed = false;
 		} else if (otherBracketReassigned) {
+			// Carry over only the stations we handed out. Replacing the other bracket with
+			// our copy would drop a result reported in it while this request ran.
 			const otherName = bracketName === 'main' ? 'redemption' : 'main';
-			fresh.brackets![otherName] = tournament.brackets[otherName]!;
+			const freshOther = fresh.brackets![otherName];
+			if (freshOther) {
+				const ours = new Map(tournament.brackets[otherName]!.matches.map((m) => [m.id, m]));
+				const taken = new Set([...stationsInUse(freshOther), ...stationsInUse(freshBracket)]);
+				for (const fm of freshOther.matches) {
+					if (fm.station !== undefined || fm.winnerId || !fm.topPlayerId || !fm.bottomPlayerId) continue;
+					const station = ours.get(fm.id)?.station;
+					if (station === undefined || taken.has(station)) continue;
+					fm.station = station;
+					taken.add(station);
+				}
+			} else {
+				fresh.brackets![otherName] = tournament.brackets[otherName]!;
+			}
 		}
 		// Merge pending bracket match IDs (union of fresh + ours)
 		if (tournament.startggSync) {
@@ -292,6 +339,10 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	} else {
 		if (redemptionGenerated && tournament.startggSync) {
 			tournament.startggSync.splitConfirmed = false;
+		}
+		if (isSplitNight && bracketName === 'main' && isAwaitingArrivals(tournament.brackets.redemption)) {
+			if (!tournament.startggSync) tournament.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
+			tournament.startggSync.redemptionHeld = true;
 		}
 		await saveTournament(tournament);
 	}
@@ -310,6 +361,10 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 		ok: true,
 		bracket: tournament.brackets[bracketName],
 		redemptionBracket: redemptionGenerated ? tournament.brackets.redemption : undefined,
+		/** Split start: players this result sent to redemption, and whether it is now full. */
+		redemptionSeated,
+		redemptionFull: isSplitNight ? !isAwaitingArrivals(tournament.brackets.redemption) : undefined,
+		redemptionSeatConflicts: seatConflicts.length ? seatConflicts : undefined,
 		tournamentComplete: allComplete,
 		pendingBracketMatchIds: tournament.startggSync?.pendingBracketMatchIds ?? [],
 		startgg: {

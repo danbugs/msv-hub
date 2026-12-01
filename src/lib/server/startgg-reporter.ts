@@ -334,7 +334,8 @@ export async function reportBracketMatch(
 	const sync = ensureSync(tournament);
 	const pendingKey = `${bracketName}:${match.id}`;
 
-	if (!sync.splitConfirmed) {
+	// Redemption results wait while its bracket is still filling up or not on StartGG yet.
+	if (!sync.splitConfirmed || (bracketName === 'redemption' && sync.redemptionHeld)) {
 		// Queue for later
 		if (!sync.pendingBracketMatchIds.includes(pendingKey)) {
 			sync.pendingBracketMatchIds.push(pendingKey);
@@ -592,7 +593,9 @@ async function _doReportBracketMatch(
  */
 export async function flushPendingBracketMatches(
 	tournament: TournamentState,
-	log?: (msg: string) => void
+	log?: (msg: string) => void,
+	/** Leave redemption results in the queue: its bracket isn't on StartGG yet. */
+	holdRedemption = false
 ): Promise<{ reported: number; failed: number; flushedIds: string[] }> {
 	const sync = ensureSync(tournament);
 	sync.splitConfirmed = true;
@@ -602,12 +605,16 @@ export async function flushPendingBracketMatches(
 	// request and is stale. We need fresh match data (winnerId set by concurrent
 	// reports) AND fresh tournament metadata (event IDs, entrants).
 	const latest = await getActiveTournament();
-	const pendingIds = [
+	const everyPendingId = [
 		...new Set([
 			...sync.pendingBracketMatchIds,
 			...(latest?.startggSync?.pendingBracketMatchIds ?? [])
 		])
 	];
+	const held = holdRedemption ? everyPendingId.filter((id) => id.startsWith('redemption:')) : [];
+	for (const id of held) if (!sync.pendingBracketMatchIds.includes(id)) sync.pendingBracketMatchIds.push(id);
+	if (held.length) _log(`${held.length} redemption result(s) stay queued until the redemption bracket is on StartGG`);
+	const pendingIds = everyPendingId.filter((id) => !held.includes(id));
 
 	if (!latest?.brackets || pendingIds.length === 0) {
 		_log('No pending reports to flush');

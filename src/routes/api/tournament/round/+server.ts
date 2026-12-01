@@ -13,6 +13,7 @@ import {
 	recommendStreamMatches,
 	calculateFinalStandings,
 	generateBracket,
+	prebuildSplitRedemption,
 	assignBracketStations
 } from '$lib/server/swiss';
 import type { SwissRound, SwissMatch } from '$lib/types/tournament';
@@ -99,6 +100,14 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 			let mainBracket = generateBracket('main', mainPlayers, finalStandings, undefined, lastRoundOpponents, winnersCount);
 			mainBracket = assignBracketStations(mainBracket, tournament.settings, 'main', false, undefined, undefined, tournament.mode);
 			tournament.brackets = { main: mainBracket };
+			if (winnersCount !== undefined && mainBracket.winnersCount !== undefined) {
+				// Split start: redemption exists from the start with every seat held, and fills
+				// as players go out of main's first two losers rounds. Its results wait in the
+				// queue until it is full and on StartGG.
+				tournament.brackets.redemption = prebuildSplitRedemption(mainBracket);
+				if (!tournament.startggSync) tournament.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
+				tournament.startggSync.redemptionHeld = true;
+			}
 		} else {
 			tournament.brackets = {
 				main: generateBracket('main', mainPlayers, finalStandings, undefined, lastRoundOpponents),

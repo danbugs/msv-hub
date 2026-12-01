@@ -13,7 +13,7 @@
  */
 
 import type { BracketState, Entrant } from '$lib/types/tournament';
-import { getStandardBracketOrder } from '$lib/server/swiss';
+import { getStandardBracketOrder, generateBracket } from '$lib/server/swiss';
 import {
 	gql, fetchAllEntrants, fetchPhaseGroups, EVENT_PHASES_QUERY, UPDATE_PHASE_SEEDING_MUTATION
 } from '$lib/server/startgg';
@@ -156,9 +156,16 @@ export async function syncSplitBracket(
 	// Once results are in, the two sides only agree after every report has gone through,
 	// so the comparison is only meaningful on an untouched bracket.
 	const started = bracket.matches.some((m) => m.winnerId && m.topPlayerId && m.bottomPlayerId);
-	if (started) return { ok: true };
+	// A redemption bracket filled as players went out of main can already have results
+	// in the hub that StartGG hasn't seen. Those reports only land if StartGG pairs the
+	// same players, so compare against the hub's bracket as it stood before any set.
+	const playedAhead = started && !!bracket.arrivals && !layout.started;
+	if (started && !playedAhead) return { ok: true };
+	const reference = playedAhead
+		? generateBracket(bracket.name, ranked.map((p, i) => ({ entrantId: p.entrantId, seed: i + 1 })), [], undefined, undefined, winnersCount)
+		: bracket;
 
-	const ours = hubOpenPairs(bracket, bracketEntrantId);
+	const ours = hubOpenPairs(reference, bracketEntrantId);
 	for (let attempt = 0; attempt < 4; attempt++) {
 		await sleep(1500);
 		const now = await fetchPhaseGroupLayout(phaseGroupId);

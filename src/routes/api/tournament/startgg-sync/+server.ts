@@ -17,6 +17,7 @@ import { pushBracketSeeding, gql, EVENT_PHASES_QUERY, TOURNAMENT_QUERY, fetchPha
 import { assignBracketSplit, getTournamentParticipants, updateParticipantEvents } from '$lib/server/startgg-admin';
 import { syncSplitBracket } from '$lib/server/startgg-split';
 import { isAllToMainMode } from '$lib/modes';
+import { isAwaitingArrivals } from '$lib/server/swiss';
 import { sendMessage } from '$lib/server/discord';
 
 const SYNC_LOCK = 'lock:startgg-sync';
@@ -65,7 +66,11 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 	let redEventId = tournament.startggRedemptionBracketEventId;
 	const eventSlug = tournament.startggEventSlug;
 
-	const hasAutoRedemption = allPlayersToMain && !!tournament.brackets.redemption;
+	// A redemption bracket still being filled from main isn't pushed yet: StartGG needs
+	// everyone in it before it can lay the bracket out.
+	const redemptionFilling = isAwaitingArrivals(tournament.brackets.redemption);
+	const hasAutoRedemption = allPlayersToMain && !!tournament.brackets.redemption && !redemptionFilling;
+	let redemptionPushed = false;
 
 	// Auto-discover bracket events if not yet linked
 	if (eventSlug && (!mainEventId || (!allPlayersToMain && !redEventId) || (hasAutoRedemption && !redEventId))) {
@@ -200,6 +205,11 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 		if (!bEventId || !tournament.brackets) continue;
 		const bracket = tournament.brackets[bName];
 		if (!bracket) continue;
+		if (bName === 'redemption' && redemptionFilling) {
+			log('Redemption is still filling from main; it goes to StartGG once everyone is in');
+			continue;
+		}
+		if (bName === 'redemption' && bracket.arrivals && !bracket.winnersCount) redemptionPushed = true;
 		if (bracket.winnersCount) {
 			// Split start: sides and seeding go together, and the seed numbers depend on
 			// where StartGG seats each seed once the sides are set.
@@ -208,6 +218,8 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 			if (!result.ok) {
 				log(`${bName} bracket sync failed: ${result.error}`);
 				splitSyncErrors.push(`${bName}: ${result.error}`);
+			} else if (bName === 'redemption') {
+				redemptionPushed = true;
 			}
 			continue;
 		}
@@ -257,7 +269,8 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 	}
 
 	// Step 3: Flush pending bracket reports
-	const { reported, failed, flushedIds } = await flushPendingBracketMatches(tournament, log);
+	const holdRedemption = !!tournament.startggSync?.redemptionHeld && !redemptionPushed;
+	const { reported, failed, flushedIds } = await flushPendingBracketMatches(tournament, log, holdRedemption);
 
 	// Step 4: Optionally announce bracket start to Discord.
 	if (announceChannel) {
@@ -316,6 +329,9 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 			fresh.startggSync.pendingBracketMatchIds = [...result];
 			fresh.startggSync.errors = tournament.startggSync?.errors ?? [];
 		}
+		// Redemption results flow again once its bracket has been pushed, unless someone
+		// was seated in it while this ran (then it is pushed on the next sync).
+		if (redemptionPushed && !isAwaitingArrivals(fresh.brackets.redemption)) fresh.startggSync.redemptionHeld = false;
 		fresh.startggMainBracketEventId = tournament.startggMainBracketEventId;
 		fresh.startggRedemptionBracketEventId = tournament.startggRedemptionBracketEventId;
 		fresh.startggPhase1Groups = tournament.startggPhase1Groups;
@@ -326,6 +342,7 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 		} else {
 			tournament.startggSync.splitConfirmed = true;
 		}
+		if (redemptionPushed) tournament.startggSync.redemptionHeld = false;
 		await saveTournament(tournament);
 	}
 

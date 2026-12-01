@@ -113,6 +113,14 @@
 	});
 
 	function slotLabel(matchId: string, slot: 'top' | 'bottom'): string {
+		// A seat held for someone still playing in the other bracket.
+		const held = bracket.matches.find((m) => m.id === matchId);
+		const heldSeed = slot === 'top' ? held?.topPendingSeed : held?.bottomPendingSeed;
+		if (heldSeed) {
+			const from = bracket.arrivals?.find((a) => a.seed === heldSeed)?.fromMatchId ?? '';
+			const round = from.match(/-([WL]\d+)-/)?.[1];
+			return round ? `Main ${round} loser` : 'From main';
+		}
 		const src = slotSourceMap.get(matchId)?.[slot];
 		if (!src) return '—';
 		const letter = matchLetterMap.get(src.matchId);
