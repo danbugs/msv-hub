@@ -210,57 +210,60 @@ describe('split-start bracket', () => {
 		expect(red.winnersCount).toBe(8);
 	});
 
-	it('redemption goes by record at every size: 0-1 in losers, 1-1 in winners, nobody else', () => {
+	it('redemption at every size: losers round 1 exits in losers, round 2 exits in winners, nobody later', () => {
+		const table: string[] = [];
 		for (let n = 16; n <= 40; n++) {
+			const winners = Math.ceil(n / 2);
+			const start = makeBracket(n, winners);
+			expect(start.redemptionCutoffRound, `n=${n}`).toBe(-2);
+			// Size and sides don't depend on results: every run at a size gives the same.
+			let fromRound1 = -1, fromRound2 = -1;
 			for (const seed of [1, 2, 3, 4]) {
 				const rand = rng(n * 10 + seed);
-				const winners = Math.ceil(n / 2);
-				let atReady: BracketState | undefined;
-				const b = playOut(makeBracket(n, winners), (t, bt) => (rand() < 0.5 ? t : bt), (now) => {
-					if (!atReady && isSplitRedemptionReady(now)) atReady = generateSplitRedemption(now);
-				});
 				const where = `n=${n} run ${seed}`;
-				const records = computeBracketRecords(b.matches);
+				let atReady: BracketState | undefined;
+				let roundsPlayedAtReady = 0;
+				const b = playOut(start, (t, bt) => (rand() < 0.5 ? t : bt), (now) => {
+					if (atReady || !isSplitRedemptionReady(now)) return;
+					atReady = generateSplitRedemption(now);
+					roundsPlayedAtReady = Math.max(...now.matches.filter((m) => m.round < 0 && m.winnerId && m.topPlayerId && m.bottomPlayerId).map((m) => -m.round));
+				});
 				const red = generateSplitRedemption(b);
 				// Built the moment it's ready, it already has everyone it will ever have.
 				expect(atReady?.players, where).toEqual(red.players);
-				expect(red.players.length, where).toBeGreaterThanOrEqual(2);
-				for (const p of red.players) {
-					const r = records.get(p.entrantId)!;
-					// Only players who started in losers, so never more than half the field.
-					expect(Number(p.entrantId.slice(1)), `${p.entrantId} ${where}`).toBeGreaterThan(winners);
-					expect(r.losses, `${p.entrantId} ${where}`).toBe(1);
-					expect(r.wins, `${p.entrantId} ${where}`).toBeLessThanOrEqual(1);
-					// With everyone (or all but one) on one side it's an ordinary bracket and there are no sides.
-					if (red.winnersCount) expect(p.seed <= red.winnersCount, `${p.entrantId} side ${where}`).toBe(r.wins === 1);
+				expect(roundsPlayedAtReady, where).toBe(2);
+				if (fromRound1 < 0) {
+					fromRound2 = red.winnersCount ?? 0;
+					fromRound1 = red.players.length - fromRound2;
+					table.push(`${n}: ${fromRound1 + fromRound2} (${fromRound2}W/${fromRound1}L)`);
 				}
-				// Every bottom-half player who went 0-1 or 1-1 is in.
-				for (let i = winners + 1; i <= n; i++) {
-					const r = records.get(`p${i}`)!;
-					if (r.losses >= 1 && r.wins <= 1) expect(red.players.some((p) => p.entrantId === `p${i}`), `p${i} ${where}`).toBe(true);
+				expect(red.players.length, where).toBe(fromRound1 + fromRound2);
+				expect(red.winnersCount ?? 0, where).toBe(fromRound2);
+				expect(red.players.length, where).toBeLessThanOrEqual(Math.ceil(n / 2));
+				const outIn = new Map<string, number>();
+				for (const m of b.matches) {
+					if (m.round >= 0 || !m.winnerId || !m.topPlayerId || !m.bottomPlayerId) continue;
+					outIn.set(m.winnerId === m.topPlayerId ? m.bottomPlayerId : m.topPlayerId, -m.round);
 				}
+				for (const p of red.players) expect(outIn.get(p.entrantId), `${p.entrantId} ${where}`).toBe(p.seed <= fromRound2 ? 2 : 1);
 				const done = playOut(red, (t, bt) => (rand() < 0.5 ? t : bt));
 				expect(done.matches.filter((m) => !m.winnerId && (m.topPlayerId || m.bottomPlayerId)), where).toEqual([]);
 			}
 		}
+		if (process.env.SHOW_REDEMPTION_SIZES) console.log('SIZES ' + table.join(' | '));
 	});
 
-	it('31 players: a bye in losers round 1 does not pull losers round 3 exits into redemption', () => {
-		// Favourites win everywhere, so the one player with a losers round 1 bye loses their
-		// first set in round 2 and nobody is left who could still qualify in round 3.
-		let b = makeBracket(31, 16);
-		let builtAfterRound = 0;
-		b = playOut(b, favourite, (now) => {
-			if (!builtAfterRound && isSplitRedemptionReady(now)) {
-				builtAfterRound = Math.max(...now.matches.filter((m) => m.round < 0 && m.winnerId && m.topPlayerId && m.bottomPlayerId).map((m) => -m.round));
+	it('31 players: redemption is 15, built as soon as losers round 2 is done', () => {
+		let roundsPlayed = 0;
+		const b = playOut(makeBracket(31, 16), favourite, (now) => {
+			if (!roundsPlayed && isSplitRedemptionReady(now)) {
+				roundsPlayed = Math.max(...now.matches.filter((m) => m.round < 0 && m.winnerId && m.topPlayerId && m.bottomPlayerId).map((m) => -m.round));
 			}
 		});
-		expect(builtAfterRound).toBe(2);
+		expect(roundsPlayed).toBe(2);
 		const red = generateSplitRedemption(b);
-		const records = computeBracketRecords(b.matches);
 		expect(red.players.length).toBe(15);
-		expect(red.winnersCount).toBe(7);
-		expect(red.players.filter((p) => records.get(p.entrantId)!.wins === 0 && records.get(p.entrantId)!.losses === 1).length).toBe(8);
+		expect(red.winnersCount).toBe(8);
 	});
 });
 

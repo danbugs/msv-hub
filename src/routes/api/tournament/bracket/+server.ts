@@ -85,7 +85,7 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	}
 
 	// Auto-generate the redemption bracket once main's early exits are all known:
-	// the 0-2 / 1-2 players, or for a split start everyone out of main 0-1 or 1-1.
+	// the 0-2 / 1-2 players, or for a split start everyone out in losers rounds 1 and 2.
 	const hasAutoRedemption = isAllToMainMode(tournament.mode);
 	let redemptionGenerated = false;
 	if (hasAutoRedemption && bracketName === 'main' && !tournament.brackets.redemption) {
