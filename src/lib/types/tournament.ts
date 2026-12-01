@@ -3,6 +3,11 @@ export interface StartggSyncState {
 	splitConfirmed: boolean;
 	/** Bracket match IDs (bracketName:matchId) awaiting report once split is confirmed */
 	pendingBracketMatchIds: string[];
+	/**
+	 * True while the redemption bracket is still being filled or hasn't been pushed to
+	 * StartGG yet: redemption results wait in the queue, main results are not held up.
+	 */
+	redemptionHeld?: boolean;
 	/** Recent StartGG errors — shown in UI, cleared on next successful report */
 	errors: { matchId: string; message: string; ts: number }[];
 	/**
@@ -152,6 +157,13 @@ export interface BracketMatch {
 	matchIndex: number;
 	topPlayerId?: string;
 	bottomPlayerId?: string;
+	/**
+	 * Seat held for a player who hasn't arrived yet: the redemption seed that will sit
+	 * here once the main-bracket set that sends them over is decided. A held seat is
+	 * not a bye.
+	 */
+	topPendingSeed?: number;
+	bottomPendingSeed?: number;
 	winnerId?: string;
 	loserId?: string;
 	topScore?: number;
@@ -195,6 +207,12 @@ export interface BracketState {
 	 * Only set on a split-start main bracket.
 	 */
 	redemptionCutoffRound?: number;
+	/**
+	 * Redemption of a split-start night: one entry per seed, naming the main-bracket set
+	 * whose loser takes it. `entrantId` is filled in when that set is decided. The bracket
+	 * exists from the moment main does and players are seated as they go out.
+	 */
+	arrivals?: { seed: number; fromMatchId: string; entrantId?: string }[];
 }
 
 /** Standings used during Swiss pairing */

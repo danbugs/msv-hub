@@ -513,9 +513,12 @@ export function assignBracketStations(
 		.filter((s) => s !== settings.streamStation);
 	const halfIdx = Math.floor(allRegular.length / 2);
 	const otherBracketActive = externalOccupiedStations && externalOccupiedStations.size > 0;
+	// A split-start main bracket keeps the whole room while redemption fills up beside it:
+	// its second wave needs more than half the stations. It just steps around the ones
+	// redemption is using.
 	const stationPool = bracketName === 'redemption'
 		? allRegular.slice(halfIdx)
-		: otherBracketActive ? allRegular.slice(0, halfIdx) : allRegular;
+		: otherBracketActive && !bracket.winnersCount ? allRegular.slice(0, halfIdx) : allRegular;
 
 	// Collect stations already in use by active (unreported) matches + other bracket
 	const usedStations = new Set(
@@ -1179,7 +1182,8 @@ function orderAvoidingSplitRematches(
 function liveInputs(allMatches: BracketMatch[], match: BracketMatch, memo: Map<string, number>): number {
 	const cached = memo.get(match.id);
 	if (cached !== undefined) return cached;
-	let count = (match.topPlayerId ? 1 : 0) + (match.bottomPlayerId ? 1 : 0);
+	// A seat held for a player still on their way counts as a player.
+	let count = (match.topPlayerId || match.topPendingSeed ? 1 : 0) + (match.bottomPlayerId || match.bottomPendingSeed ? 1 : 0);
 	for (const f of allMatches) {
 		if (f.winnerId) continue; // already delivered whatever it had
 		if (f.winnerNextMatchId === match.id && liveInputs(allMatches, f, memo) >= 1) count++;
@@ -1344,7 +1348,9 @@ export function reportBracketMatch(
 	gameWinners?: ('top' | 'bottom')[],
 	isDQ?: boolean,
 	streamCountByPlayer?: Map<string, number>,
-	mode?: TournamentMode
+	mode?: TournamentMode,
+	/** Stations the other bracket is playing on right now */
+	otherBracketStations?: Set<number>
 ): BracketState {
 	const updated = { ...bracket, matches: bracket.matches.map((m) => ({ ...m })) };
 	const match = updated.matches.find((m) => m.id === matchId);
@@ -1420,7 +1426,7 @@ export function reportBracketMatch(
 		}
 	}
 
-	return settings ? assignBracketStations(updated, settings, bracketName, otherBracketHasStream, streamCountByPlayer, undefined, mode) : updated;
+	return settings ? assignBracketStations(updated, settings, bracketName, otherBracketHasStream, streamCountByPlayer, otherBracketStations, mode) : updated;
 }
 
 function optimizeBracketArrangement(
@@ -1527,35 +1533,142 @@ export function getEliminatedPlayers(matches: BracketMatch[]): string[] {
 	return eliminated;
 }
 
-/**
- * Split-start main bracket: who plays redemption, and on which side they start.
- *
- * It goes by the round someone went out in, nothing else: everyone who loses in main
- * losers round 1 starts in redemption losers, everyone who loses in round 2 starts in
- * redemption winners. So the size and the sides are fixed the moment main is generated,
- * and nobody from round 3 on is ever in.
- */
-function splitRedemptionExits(
-	main: BracketState
-): { entrantId: string; wins: number; seed: number; startsInWinners: boolean }[] {
+/** Sets of main's losers rounds 1 and 2 that are actually played (not byes). */
+function playedEarlyLosersSets(main: BracketState): BracketMatch[] {
 	const cutoff = main.redemptionCutoffRound ?? -1;
-	const records = computeBracketRecords(main.matches);
+	const memo = new Map<string, number>();
+	return main.matches.filter((m) => {
+		if (m.round >= 0 || m.round < cutoff) return false;
+		if (m.winnerId) return !!(m.topPlayerId && m.bottomPlayerId);
+		return liveInputs(main.matches, m, memo) === 2;
+	});
+}
+
+/**
+ * Split-start main bracket: the redemption seed each early losers set feeds.
+ *
+ * Everyone who loses in main losers round 1 starts in redemption losers and everyone who
+ * loses in round 2 starts in redemption winners, so the size and the sides are fixed the
+ * moment main is generated. Seeds go to sets, not to players: within each side, in order
+ * of the seed expected to lose that set if favourites win everywhere. That is what lets a
+ * player be seated the moment their own set ends, without waiting for the rest of the round.
+ */
+function planSplitRedemption(main: BracketState): { seed: number; fromMatchId: string }[] {
+	const cutoff = main.redemptionCutoffRound ?? -1;
+	const sets = playedEarlyLosersSets(main);
 	const seedOf = new Map(main.players.map((p) => [p.entrantId, p.seed]));
-	const exits: { entrantId: string; wins: number; seed: number; startsInWinners: boolean }[] = [];
-	for (const m of main.matches) {
-		if (m.round >= 0 || m.round < cutoff) continue;
-		if (!m.winnerId || !m.topPlayerId || !m.bottomPlayerId) continue;
-		const loserId = m.topPlayerId === m.winnerId ? m.bottomPlayerId : m.topPlayerId;
-		exits.push({
-			entrantId: loserId,
-			wins: records.get(loserId)?.wins ?? 0,
-			seed: seedOf.get(loserId) ?? 999,
-			startsInWinners: cutoff < -1 && m.round === cutoff
-		});
+
+	// Who would lose each set if the better seed always won, from an unplayed copy of main.
+	let projected: BracketState = generateBracket('main', main.players, [], undefined, undefined, main.winnersCount);
+	const expectedLoserSeed = new Map<string, number>();
+	for (let guard = 0; guard < 500; guard++) {
+		const m = projected.matches.find((x) => x.topPlayerId && x.bottomPlayerId && !x.winnerId);
+		if (!m) break;
+		const top = seedOf.get(m.topPlayerId!) ?? 999, bottom = seedOf.get(m.bottomPlayerId!) ?? 999;
+		expectedLoserSeed.set(m.id, Math.max(top, bottom));
+		projected = reportBracketMatch(projected, m.id, top <= bottom ? m.topPlayerId! : m.bottomPlayerId!);
 	}
-	return exits.sort((a, b) =>
-		Number(b.startsInWinners) - Number(a.startsInWinners) || b.wins - a.wins || a.seed - b.seed
-	);
+
+	const startsInWinners = (m: BracketMatch) => cutoff < -1 && m.round === cutoff;
+	return [...sets]
+		.sort((a, b) =>
+			Number(startsInWinners(b)) - Number(startsInWinners(a)) ||
+			(expectedLoserSeed.get(a.id) ?? 999) - (expectedLoserSeed.get(b.id) ?? 999) ||
+			a.matchIndex - b.matchIndex
+		)
+		.map((m, i) => ({ seed: i + 1, fromMatchId: m.id }));
+}
+
+const HELD_SEAT = 'seat-';
+
+/**
+ * Split-start main bracket: build redemption up front with every seat held for a player
+ * who is still to go out of main. `seatSplitRedemptionArrivals` fills the seats.
+ */
+export function prebuildSplitRedemption(main: BracketState): BracketState {
+	const plan = planSplitRedemption(main);
+	const cutoff = main.redemptionCutoffRound ?? -1;
+	const round = new Map(main.matches.map((m) => [m.id, m.round]));
+	const inWinners = cutoff < -1 ? plan.filter((a) => round.get(a.fromMatchId) === cutoff).length : 0;
+	// Everyone on one side is just an ordinary bracket.
+	const winnersCount = inWinners >= 2 && inWinners < plan.length ? inWinners : undefined;
+
+	// Lay the bracket out as if everyone were already here, then empty it again: byes
+	// that the full field would get must not be taken until the player actually arrives.
+	const stand = plan.map((a) => ({ entrantId: `${HELD_SEAT}${a.seed}`, seed: a.seed }));
+	const full = generateBracket('redemption', stand, [], undefined, undefined, winnersCount);
+	const advancedInto = new Set<string>();
+	for (const m of full.matches) {
+		if (m.winnerId && m.winnerNextMatchId) advancedInto.add(`${m.winnerNextMatchId}:${m.winnerId}`);
+	}
+	const matches = full.matches.map((m) => {
+		const out: BracketMatch = { ...m, topPlayerId: undefined, bottomPlayerId: undefined, winnerId: undefined, loserId: undefined };
+		for (const side of ['top', 'bottom'] as const) {
+			const id = side === 'top' ? m.topPlayerId : m.bottomPlayerId;
+			// Only the seat a player starts in is held; where a bye carried them is worked out again later.
+			if (!id || advancedInto.has(`${m.id}:${id}`)) continue;
+			const seed = Number(id.slice(HELD_SEAT.length));
+			if (side === 'top') out.topPendingSeed = seed; else out.bottomPendingSeed = seed;
+		}
+		return out;
+	});
+	return { ...full, players: [], matches, winnersCount, redemptionCutoffRound: undefined, arrivals: plan };
+}
+
+/**
+ * Seat everyone main has sent over since the last call. Safe to call any number of
+ * times and on any copy of the two brackets: it only ever looks at main's results.
+ * A corrected main result swaps the player in their seat, as long as the player who was
+ * wrongly seated hasn't played a redemption set yet.
+ */
+export function seatSplitRedemptionArrivals(
+	main: BracketState,
+	redemption: BracketState
+): { bracket: BracketState; seated: number; conflicts: string[] } {
+	if (!redemption.arrivals) return { bracket: redemption, seated: 0, conflicts: [] };
+	const mainById = new Map(main.matches.map((m) => [m.id, m]));
+	const matches = redemption.matches.map((m) => ({ ...m }));
+	const arrivals = redemption.arrivals.map((a) => ({ ...a }));
+	let players = [...redemption.players];
+	const conflicts: string[] = [];
+	let seated = 0;
+
+	for (const arrival of arrivals) {
+		const from = mainById.get(arrival.fromMatchId);
+		if (!from?.winnerId || !from.topPlayerId || !from.bottomPlayerId) continue;
+		const loserId = from.winnerId === from.topPlayerId ? from.bottomPlayerId : from.topPlayerId;
+		if (arrival.entrantId === loserId) continue;
+
+		if (!arrival.entrantId) {
+			const seat = matches.find((m) => m.topPendingSeed === arrival.seed || m.bottomPendingSeed === arrival.seed);
+			if (!seat) continue;
+			if (seat.topPendingSeed === arrival.seed) { seat.topPlayerId = loserId; seat.topPendingSeed = undefined; }
+			else { seat.bottomPlayerId = loserId; seat.bottomPendingSeed = undefined; }
+		} else {
+			// The main result was corrected and someone else lost.
+			const wrong = arrival.entrantId;
+			const hasPlayed = matches.some((m) => m.winnerId && m.topPlayerId && m.bottomPlayerId && (m.topPlayerId === wrong || m.bottomPlayerId === wrong));
+			if (hasPlayed) { conflicts.push(arrival.fromMatchId); continue; }
+			for (const m of matches) {
+				if (m.topPlayerId === wrong) m.topPlayerId = loserId;
+				if (m.bottomPlayerId === wrong) m.bottomPlayerId = loserId;
+				if (m.winnerId === wrong) m.winnerId = loserId;
+			}
+			players = players.filter((p) => p.entrantId !== wrong);
+		}
+		arrival.entrantId = loserId;
+		players.push({ entrantId: loserId, seed: arrival.seed });
+		seated++;
+	}
+	if (!seated) return { bracket: redemption, seated: 0, conflicts };
+	autoAdvanceByes(matches);
+	players.sort((a, b) => a.seed - b.seed);
+	return { bracket: { ...redemption, players, matches, arrivals }, seated, conflicts };
+}
+
+/** True while a redemption bracket still has seats waiting for players from main. */
+export function isAwaitingArrivals(bracket: BracketState | undefined): boolean {
+	return !!bracket?.arrivals?.some((a) => !a.entrantId);
 }
 
 /**
@@ -1571,17 +1684,13 @@ export function isSplitRedemptionReady(main: BracketState): boolean {
 		.every((m) => !!m.winnerId || liveInputs(main.matches, m, memo) === 0);
 }
 
+/** Redemption for a split-start main bracket, with everyone main has sent over so far seated. */
 export function generateSplitRedemption(
 	main: BracketState,
 	settings?: TournamentSettings,
 	mainOccupiedStations?: Set<number>
 ): BracketState {
-	const exits = splitRedemptionExits(main);
-	const players = exits.map((e, i) => ({ entrantId: e.entrantId, seed: i + 1 }));
-	const inWinners = exits.filter((e) => e.startsInWinners).length;
-	// Everyone on one side is just an ordinary bracket.
-	const winnersCount = inWinners > 0 && inWinners < players.length ? inWinners : undefined;
-	const bracket = generateBracket('redemption', players, [], undefined, undefined, winnersCount);
+	const { bracket } = seatSplitRedemptionArrivals(main, prebuildSplitRedemption(main));
 	if (!settings) return bracket;
 	return assignBracketStations(bracket, settings, 'redemption', false, undefined, mainOccupiedStations);
 }

@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	generateBracket, reportBracketMatch, computeBracketRecords,
-	isSplitRedemptionReady, generateSplitRedemption
+	isSplitRedemptionReady, generateSplitRedemption, prebuildSplitRedemption, seatSplitRedemptionArrivals, isAwaitingArrivals
 } from './swiss';
 import { computeWaves, dependencyRoundOrder } from '$lib/waves';
 import type { BracketState } from '$lib/types/tournament';
@@ -264,6 +264,80 @@ describe('split-start bracket', () => {
 		const red = generateSplitRedemption(b);
 		expect(red.players.length).toBe(15);
 		expect(red.winnersCount).toBe(8);
+	});
+});
+
+describe('redemption filled as players go out of main', () => {
+	const strip = (b: BracketState) => b.matches.map(({ station, isStream, reportedAt, calledAt, ...m }) => m);
+
+	for (const n of [16, 20, 24, 25, 26, 27, 28, 29, 30, 31, 32, 36, 40]) {
+		it(`${n} players: seated set by set, same bracket as building it at the end`, () => {
+			for (const seed of [1, 2, 3]) {
+				const rand = rng(n * 31 + seed);
+				let main = makeBracket(n, Math.ceil(n / 2));
+				let red = prebuildSplitRedemption(main);
+				const size = red.arrivals!.length;
+				expect(red.players).toEqual([]);
+				expect(isAwaitingArrivals(red)).toBe(true);
+				// Nothing is playable and nobody has a bye before anyone arrives.
+				expect(red.matches.filter((m) => m.winnerId || m.topPlayerId || m.bottomPlayerId)).toEqual([]);
+
+				let earlySets = 0;
+				for (let guard = 0; guard < 2000; guard++) {
+					// Any open set in either bracket, in random order: the two run side by side.
+					const open: ['main' | 'red', string, string, string][] = [
+						...main.matches.filter((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId).map((m) => ['main', m.id, m.topPlayerId!, m.bottomPlayerId!] as ['main', string, string, string]),
+						...red.matches.filter((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId).map((m) => ['red', m.id, m.topPlayerId!, m.bottomPlayerId!] as ['red', string, string, string])
+					];
+					if (!open.length) break;
+					const [which, id, top, bottom] = open[Math.floor(rand() * open.length)];
+					const winner = rand() < 0.5 ? top : bottom;
+					if (which === 'main') {
+						main = reportBracketMatch(main, id, winner);
+						red = seatSplitRedemptionArrivals(main, red).bracket;
+					} else {
+						if (isAwaitingArrivals(red)) earlySets++;
+						red = reportBracketMatch(red, id, winner);
+					}
+					// A seat still held is never treated as a bye.
+					for (const m of red.matches) {
+						if (m.winnerId && !(m.topPlayerId && m.bottomPlayerId)) {
+							expect(m.topPendingSeed ?? m.bottomPendingSeed, `${m.id} n=${n}`).toBeUndefined();
+						}
+					}
+				}
+				expect(isAwaitingArrivals(red)).toBe(false);
+				expect(red.players.length).toBe(size);
+				expect(red.matches.filter((m) => !m.winnerId && (m.topPlayerId || m.bottomPlayerId))).toEqual([]);
+				if (n >= 29) expect(earlySets, `early sets n=${n} run ${seed}`).toBeGreaterThan(0);
+
+				// Same players in the same seeds as building it in one go once main's early rounds are done.
+				const atOnce = generateSplitRedemption(main);
+				expect(red.players).toEqual(atOnce.players);
+				expect(red.winnersCount).toBe(atOnce.winnersCount);
+				// And the same bracket StartGG will lay out for those seeds: an ordinary generated bracket.
+				const plain = generateBracket('redemption', atOnce.players, [], undefined, undefined, atOnce.winnersCount);
+				expect(strip(atOnce)).toEqual(strip(plain));
+			}
+		});
+	}
+
+	it('seating is safe to repeat and a corrected main result swaps the player', () => {
+		let main = makeBracket(32, 16);
+		let red = prebuildSplitRedemption(main);
+		const first = main.matches.find((m) => m.round === -1 && m.topPlayerId && m.bottomPlayerId)!;
+		main = reportBracketMatch(main, first.id, first.topPlayerId!);
+		const once = seatSplitRedemptionArrivals(main, red);
+		expect(once.seated).toBe(1);
+		expect(once.bracket.players.map((p) => p.entrantId)).toEqual([first.bottomPlayerId]);
+		const twice = seatSplitRedemptionArrivals(main, once.bracket);
+		expect(twice.seated).toBe(0);
+		expect(twice.bracket).toBe(once.bracket);
+		// The result was entered the wrong way round.
+		main = reportBracketMatch(main, first.id, first.bottomPlayerId!);
+		red = seatSplitRedemptionArrivals(main, once.bracket).bracket;
+		expect(red.players.map((p) => p.entrantId)).toEqual([first.topPlayerId]);
+		expect(red.matches.some((m) => m.topPlayerId === first.bottomPlayerId || m.bottomPlayerId === first.bottomPlayerId)).toBe(false);
 	});
 });
 
