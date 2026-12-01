@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type { TournamentState, BracketMatch, BracketState, Entrant } from '$lib/types/tournament';
 	import BracketView from '$lib/components/BracketView.svelte';
 	import { Button } from '$lib/components/ui/button';
@@ -221,7 +221,8 @@
 
 	function isTop8Match(match: BracketMatch, bracket: BracketState): boolean {
 		if (match.id.includes('-GFR-')) return true;
-		const totalPlayers = bracket.players.length;
+		// A redemption bracket still filling up has fewer players seated than it will hold.
+		const totalPlayers = bracket.arrivals?.length ?? bracket.players.length;
 		if (totalPlayers <= 8) return true;
 		// Exclude GFR from max round calc — its extra round inflates the threshold
 		const maxWinnersRound = Math.max(...bracket.matches.filter((m) => m.round > 0 && !m.id.includes('-GFR-')).map((m) => m.round));
@@ -254,11 +255,14 @@
 
 	/** Set by the BO3/BO5 switch in the report modal; null means use the default for the set. */
 	let bo5Override = $state<boolean | null>(null);
+	/** Set by the Characters switch in the report modal; null means use the default for the set. */
+	let detailsOverride = $state<boolean | null>(null);
 
 	function openReport(match: BracketMatch) {
 		// Fixing a result: open on the length it was actually played at.
 		const games = Math.max(match.topScore ?? 0, match.bottomScore ?? 0);
 		bo5Override = match.winnerId && games === 3 ? true : match.winnerId && games === 2 ? false : null;
+		detailsOverride = match.topCharacters?.length || match.bottomCharacters?.length ? true : null;
 		reportingMatch = match;
 		reportWinnerId = match.winnerId ?? '';
 		reportScore = '';
@@ -422,6 +426,40 @@
 		syncRedemption();
 	});
 
+	// A sync is one long request and any open dashboard may have started it. Ask the
+	// server which step it is on so every TO can see it moving.
+	let syncRunning = $state(false);
+	let syncProgress = $state<{ step: string; startedAt: number; at: number } | null>(null);
+	let syncNow = $state(Date.now());
+	async function checkSyncProgress() {
+		try {
+			const res = await fetch('/api/tournament/startgg-sync');
+			if (!res.ok) return;
+			const data = (await res.json()) as { running: boolean; progress: { step: string; startedAt: number; at: number } | null };
+			const wasRunning = syncRunning;
+			syncRunning = data.running;
+			syncProgress = data.progress;
+			syncNow = Date.now();
+			// Someone else's sync just finished: pick up what it changed.
+			if (wasRunning && !data.running && !redemptionSyncing && !splitConfirming && !retryingPending) await loadTournament();
+		} catch { /* next tick */ }
+	}
+	/** Results that are only waiting for redemption to be on StartGG, not failed. */
+	const onlyHeldRedemption = $derived(
+		!!tournament?.startggSync?.redemptionHeld &&
+		(tournament.startggSync.pendingBracketMatchIds ?? []).every((id) => id.startsWith('redemption:'))
+	);
+	$effect(() => {
+		// Only worth asking while something is queued, held or being synced from here.
+		const watching = redemptionSyncing || splitConfirming || retryingPending ||
+			!!tournament?.startggSync?.pendingBracketMatchIds?.length || !!tournament?.startggSync?.redemptionHeld;
+		if (!watching) { syncRunning = false; syncProgress = null; return; }
+		// untrack: the check reads and writes its own state, which must not restart this effect.
+		untrack(() => { checkSyncProgress(); });
+		const timer = setInterval(checkSyncProgress, 2500);
+		return () => clearInterval(timer);
+	});
+
 	let syncingFromStartGG = $state(false);
 	let syncResult = $state('');
 	let redemptionSyncing = $state(false);
@@ -451,8 +489,13 @@
 
 		const isDQ = reportScore === 'DQ';
 		const [topScore, bottomScore] = isDQ ? [0, 0] : parseScore(reportScore, reportWinnerId, reportingMatch);
-		const topCharacters = isDQ ? [] : gameTopChars.filter(Boolean);
-		const bottomCharacters = isDQ ? [] : gameBotChars.filter(Boolean);
+		const detailsOff = detailsOverride === false;
+		const topCharacters = isDQ || detailsOff ? [] : gameTopChars.filter(Boolean);
+		const bottomCharacters = isDQ || detailsOff ? [] : gameBotChars.filter(Boolean);
+		// Per-game winners matter for a best of 5 and for any set with characters entered
+		// (which game each character was played in). Without either, the report takes the fast path.
+		const sendGameWinners = !isDQ && !detailsOff && gameWinners.length > 0 &&
+			(reportScore.startsWith('3-') || topCharacters.length > 0 || bottomCharacters.length > 0);
 
 		const res = await fetch('/api/tournament/bracket', {
 			method: 'PATCH',
@@ -466,7 +509,7 @@
 				topScore,
 				bottomScore,
 				isDQ: isDQ || undefined,
-				gameWinners: !isDQ && reportScore.startsWith('3-') && gameWinners.length ? gameWinners : undefined
+				gameWinners: sendGameWinners ? gameWinners : undefined
 			})
 		});
 
@@ -569,11 +612,11 @@
 	<!-- StartGG pending reports -->
 	{#if tournament?.startggSync?.pendingBracketMatchIds?.length}
 		<div class="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-400">
-			{#if redemptionSyncing || splitConfirming || retryingPending}
+			{#if redemptionSyncing || splitConfirming || retryingPending || syncRunning}
 				<svg class="h-3.5 w-3.5 shrink-0 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" opacity="0.3"/><path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
 			{/if}
-			<span class="flex-1"><span class="font-semibold">StartGG:</span> {tournament.startggSync.pendingBracketMatchIds.length} match report{tournament.startggSync.pendingBracketMatchIds.length === 1 ? '' : 's'} pending{#if redemptionSyncing || splitConfirming || retryingPending} — syncing...{:else if tournament.startggSync.splitConfirmed} — failed to report.{:else} — will be sent when bracket sync completes.{/if}</span>
-			{#if tournament.startggSync.splitConfirmed && !redemptionSyncing && !splitConfirming && !retryingPending}
+			<span class="flex-1"><span class="font-semibold">StartGG:</span> {tournament.startggSync.pendingBracketMatchIds.length} match report{tournament.startggSync.pendingBracketMatchIds.length === 1 ? '' : 's'} pending{#if redemptionSyncing || splitConfirming || retryingPending || syncRunning} — syncing...{:else if onlyHeldRedemption} — waiting for the redemption bracket to reach StartGG. Nothing to do.{:else if tournament.startggSync.splitConfirmed} — failed to report.{:else} — will be sent when bracket sync completes.{/if}</span>
+			{#if tournament.startggSync.splitConfirmed && !redemptionSyncing && !splitConfirming && !retryingPending && !syncRunning && !onlyHeldRedemption}
 				<button onclick={retryPendingReports} class="shrink-0 font-semibold underline hover:no-underline">Retry</button>
 			{/if}
 		</div>
@@ -690,13 +733,16 @@
 		</div>
 
 		<!-- Redemption sync status -->
-		{#if redemptionSyncing}
+		{#if redemptionSyncing || splitConfirming || retryingPending || syncRunning}
 			<div class="mt-4 rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm text-foreground flex items-center gap-3">
 				<svg class="animate-spin h-4 w-4 text-primary shrink-0" viewBox="0 0 24 24" fill="none">
 					<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" opacity="0.25"/>
 					<path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
 				</svg>
-				<span>Syncing redemption players to StartGG...</span>
+				<div class="min-w-0 flex-1">
+					<p>Syncing with StartGG{#if syncProgress} · {Math.max(0, Math.round((syncNow - syncProgress.startedAt) / 1000))}s{/if}. You can keep reporting sets.</p>
+					{#if syncProgress}<p class="mt-0.5 truncate text-xs text-muted-foreground">{syncProgress.step}</p>{/if}
+				</div>
 			</div>
 		{:else if redemptionSyncResult}
 			{@const failed = redemptionSyncResult.startsWith('Sync failed')}
@@ -785,7 +831,7 @@
 				{@const bot = getEntrant(reportingMatch.bottomPlayerId)}
 				{@const isTop8 = bracket ? isTop8Match(reportingMatch, bracket) : false}
 				{@const isBo5 = bo5Override ?? (bracket ? defaultsToBo5(reportingMatch, bracket, activeBracket) : false)}
-				{@const showChars = isTop8 || isBo5}
+				{@const showChars = detailsOverride ?? (isTop8 || isBo5)}
 
 				<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
 					<div class="w-full max-w-sm rounded-xl bg-card border border-border p-5 shadow-elevated">
@@ -794,6 +840,13 @@
 								<h3 class="text-base font-semibold text-foreground">Report Match</h3>
 								<p class="text-sm text-muted-foreground mt-0.5 truncate">{top?.gamerTag ?? '?'} vs {bot?.gamerTag ?? '?'}</p>
 							</div>
+							<div class="flex shrink-0 items-center gap-2">
+							<!-- Characters and per-game winners: on by default for top 8 and any best of 5. -->
+							<button type="button" aria-pressed={showChars} title="Report characters and per-game winners for this set"
+								onclick={() => { detailsOverride = !showChars; }}
+								class="rounded-md border border-border px-2 py-1 text-xs font-semibold transition-colors {showChars ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}">
+								Chars
+							</button>
 							<!-- Switch the length of this one set; the score picked so far no longer fits. -->
 							<div class="flex shrink-0 overflow-hidden rounded-md border border-border text-xs font-semibold" role="group" aria-label="Set length">
 								{#each [false, true] as five}
@@ -803,6 +856,7 @@
 										{five ? 'BO5' : 'BO3'}
 									</button>
 								{/each}
+							</div>
 							</div>
 						</div>
 
