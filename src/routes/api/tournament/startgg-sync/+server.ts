@@ -11,7 +11,7 @@
 
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
-import { getActiveTournament, saveTournament, acquireLock, releaseLock } from '$lib/server/store';
+import { getActiveTournament, saveTournament, acquireLock, releaseLock, isLocked, setSyncProgress, getSyncProgress } from '$lib/server/store';
 import { flushPendingBracketMatches } from '$lib/server/startgg-reporter';
 import { pushBracketSeeding, gql, EVENT_PHASES_QUERY, TOURNAMENT_QUERY, fetchPhaseGroups } from '$lib/server/startgg';
 import { assignBracketSplit, getTournamentParticipants, updateParticipantEvents } from '$lib/server/startgg-admin';
@@ -22,17 +22,29 @@ import { sendMessage } from '$lib/server/discord';
 
 const SYNC_LOCK = 'lock:startgg-sync';
 
+// Pushing a bracket and its queued results is a few dozen StartGG calls, and results
+// keep being reported while it runs. Give it room instead of dying halfway.
+export const config = { maxDuration: 300 };
+
+/** GET — whether a sync is running right now, and the step it is on. */
+export const GET: RequestHandler = async ({ locals }) => {
+	if (!locals.user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+	const [running, progress] = await Promise.all([isLocked(SYNC_LOCK), getSyncProgress()]);
+	return Response.json({ running, progress: running ? progress : null });
+};
+
 // One sync at a time. Any open brackets page may start one (see the dashboard), and two
 // running together would both be moving players and reseeding the same StartGG brackets.
 export const POST: RequestHandler = async (event) => {
 	if (!event.locals.user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 	// The TTL only matters if the function dies mid-sync; a normal run releases the lock.
-	if (!(await acquireLock(SYNC_LOCK, 180))) {
+	if (!(await acquireLock(SYNC_LOCK, 300))) {
 		return Response.json({ error: 'A StartGG sync is already running', inProgress: true }, { status: 409 });
 	}
 	try {
 		return await runSync(event);
 	} finally {
+		await setSyncProgress(null).catch(() => {});
 		await releaseLock(SYNC_LOCK);
 	}
 };
@@ -58,7 +70,13 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 	}
 
 	const logs: string[] = [];
-	const log = (msg: string) => { logs.push(msg); console.log(`[split-done] ${msg}`); };
+	const startedAt = Date.now();
+	const log = (msg: string) => {
+		logs.push(msg);
+		console.log(`[split-done] ${msg}`);
+		// Best effort: a dashboard reads this to show the sync is moving.
+		setSyncProgress({ step: msg.trim(), startedAt, at: Date.now() }).catch(() => {});
+	};
 
 	// Step 1: Auto-assign players to bracket events on StartGG
 	const swissEventId = tournament.startggEventId;
@@ -71,6 +89,7 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 	const redemptionFilling = isAwaitingArrivals(tournament.brackets.redemption);
 	const hasAutoRedemption = allPlayersToMain && !!tournament.brackets.redemption && !redemptionFilling;
 	let redemptionPushed = false;
+	let mainPushed = false;
 
 	// Auto-discover bracket events if not yet linked
 	if (eventSlug && (!mainEventId || (!allPlayersToMain && !redEventId) || (hasAutoRedemption && !redEventId))) {
@@ -100,18 +119,26 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 
 	let splitResult = { mainOk: 0, redemptionOk: 0, failed: 0, errors: [] as string[] };
 
+	// Once main is on StartGG there is nothing to redo for it. The later syncs of a night
+	// are about redemption and the queue, and they run while sets are being reported.
+	const mainAlreadyPushed = !!tournament.startggSync?.mainBracketPushed;
 	if (allPlayersToMain) {
 		// All-to-main modes: move ALL players to main bracket event
 		if (swissEventId && mainEventId && eventSlug) {
 			const tournamentSlug = eventSlug.match(/tournament\/([^/]+)/)?.[1];
 			if (tournamentSlug) {
 				const allTags = tournament.entrants.map((e) => e.gamerTag);
-				log(`Assigning all ${allTags.length} players to Main bracket...`);
-				splitResult = await assignBracketSplit(
-					tournamentSlug, swissEventId, mainEventId,
-					redEventId ?? mainEventId,
-					allTags, [], log
-				);
+				if (mainAlreadyPushed) {
+					log('Main bracket is already on StartGG');
+					splitResult.mainOk = allTags.length;
+				} else {
+					log(`Assigning all ${allTags.length} players to Main bracket...`);
+					splitResult = await assignBracketSplit(
+						tournamentSlug, swissEventId, mainEventId,
+						redEventId ?? mainEventId,
+						allTags, [], log, true
+					);
+				}
 
 				// If redemption bracket exists, add eliminated players to redemption event
 				if (hasAutoRedemption && redEventId) {
@@ -131,15 +158,22 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 
 					const participants = await getTournamentParticipants(tournamentSlug);
 					let redOk = 0;
-					for (const p of participants) {
+					const toAdd = participants.filter((p) => {
 						const ptag = p.playerGamerTag?.toLowerCase() ?? p.gamerTag.toLowerCase();
-						if (!redTags.has(p.gamerTag.toLowerCase()) && !redTags.has(ptag)) continue;
-						if (p.currentEventIds.includes(redEventId)) { redOk++; continue; }
-						const newEvents = [...new Set([...p.currentEventIds, redEventId])];
-						const phaseDests = redPhaseId ? [{ eventId: redEventId, phaseId: redPhaseId }] : [];
-						const result = await updateParticipantEvents(p.participantId, newEvents, phaseDests);
-						if (result.ok) { redOk++; log(`  ✓ ${p.gamerTag} → +Redemption`); }
-						else { splitResult.failed++; log(`  ✗ ${p.gamerTag}: ${result.error}`); }
+						if (!redTags.has(p.gamerTag.toLowerCase()) && !redTags.has(ptag)) return false;
+						if (p.currentEventIds.includes(redEventId!)) { redOk++; return false; }
+						return true;
+					});
+					// A few at a time: one by one is most of what makes this sync slow.
+					for (let i = 0; i < toAdd.length; i += 4) {
+						await Promise.all(toAdd.slice(i, i + 4).map(async (p) => {
+							const newEvents = [...new Set([...p.currentEventIds, redEventId!])];
+							const phaseDests = redPhaseId ? [{ eventId: redEventId!, phaseId: redPhaseId }] : [];
+							const result = await updateParticipantEvents(p.participantId, newEvents, phaseDests);
+							if (result.ok) redOk++;
+							else { splitResult.failed++; log(`  ✗ ${p.gamerTag}: ${result.error}`); }
+						}));
+						log(`  ${Math.min(i + 4, toAdd.length)}/${toAdd.length} players added to Redemption`);
 					}
 					splitResult.redemptionOk = redOk;
 				}
@@ -205,6 +239,7 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 		if (!bEventId || !tournament.brackets) continue;
 		const bracket = tournament.brackets[bName];
 		if (!bracket) continue;
+		if (bName === 'main' && mainAlreadyPushed) continue;
 		if (bName === 'redemption' && redemptionFilling) {
 			log('Redemption is still filling from main; it goes to StartGG once everyone is in');
 			continue;
@@ -220,6 +255,8 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 				splitSyncErrors.push(`${bName}: ${result.error}`);
 			} else if (bName === 'redemption') {
 				redemptionPushed = true;
+			} else {
+				mainPushed = true;
 			}
 			continue;
 		}
@@ -332,6 +369,7 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 		// Redemption results flow again once its bracket has been pushed, unless someone
 		// was seated in it while this ran (then it is pushed on the next sync).
 		if (redemptionPushed && !isAwaitingArrivals(fresh.brackets.redemption)) fresh.startggSync.redemptionHeld = false;
+		if (mainPushed) fresh.startggSync.mainBracketPushed = true;
 		fresh.startggMainBracketEventId = tournament.startggMainBracketEventId;
 		fresh.startggRedemptionBracketEventId = tournament.startggRedemptionBracketEventId;
 		fresh.startggPhase1Groups = tournament.startggPhase1Groups;
@@ -343,6 +381,7 @@ const runSync = async ({ request }: Parameters<RequestHandler>[0]): Promise<Resp
 			tournament.startggSync.splitConfirmed = true;
 		}
 		if (redemptionPushed) tournament.startggSync.redemptionHeld = false;
+		if (mainPushed) tournament.startggSync.mainBracketPushed = true;
 		await saveTournament(tournament);
 	}
 

@@ -610,3 +610,25 @@ export async function releaseLock(key: string): Promise<void> {
 	const redis = getRedis();
 	await redis.del(key);
 }
+
+export async function isLocked(key: string): Promise<boolean> {
+	return (await getRedis().exists(key)) === 1;
+}
+
+// A StartGG sync is one long request. Its latest step is kept here so any open
+// dashboard can show that it is moving, not just the one that started it.
+const SYNC_PROGRESS_KEY = 'startgg-sync:progress';
+
+export interface SyncProgress { step: string; startedAt: number; at: number }
+
+export async function setSyncProgress(progress: SyncProgress | null): Promise<void> {
+	const redis = getRedis();
+	if (!progress) await redis.del(SYNC_PROGRESS_KEY);
+	else await redis.set(SYNC_PROGRESS_KEY, JSON.stringify(progress), { ex: 600 });
+}
+
+export async function getSyncProgress(): Promise<SyncProgress | null> {
+	const raw = await getRedis().get<SyncProgress | string>(SYNC_PROGRESS_KEY);
+	if (!raw) return null;
+	return typeof raw === 'string' ? (JSON.parse(raw) as SyncProgress) : raw;
+}

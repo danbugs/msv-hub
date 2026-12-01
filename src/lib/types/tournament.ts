@@ -3,6 +3,8 @@ export interface StartggSyncState {
 	splitConfirmed: boolean;
 	/** Bracket match IDs (bracketName:matchId) awaiting report once split is confirmed */
 	pendingBracketMatchIds: string[];
+	/** True once the main bracket's players, sides and seeding are on StartGG. */
+	mainBracketPushed?: boolean;
 	/**
 	 * True while the redemption bracket is still being filled or hasn't been pushed to
 	 * StartGG yet: redemption results wait in the queue, main results are not held up.

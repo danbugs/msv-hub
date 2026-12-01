@@ -228,7 +228,14 @@ export async function assignBracketSplit(
 	redemptionEventId: number,
 	mainPlayerTags: string[],
 	redemptionPlayerTags: string[],
-	log?: (msg: string) => void
+	log?: (msg: string) => void,
+	/**
+	 * Only add events, never take a player out of one. For nights where everyone plays
+	 * main and some also play redemption: without it a later sync tries to pull the
+	 * redemption players out of a bracket they are already playing in, which StartGG
+	 * refuses after several slow retries per player.
+	 */
+	additive = false
 ): Promise<{ mainOk: number; redemptionOk: number; failed: number; errors: string[] }> {
 	const _log = log ?? console.log;
 	const errors: string[] = [];
@@ -277,6 +284,7 @@ export async function assignBracketSplit(
 
 		// Skip if already correct
 		const currentSet = new Set(p.currentEventIds);
+		if (additive) targetEventIds = [...new Set([...p.currentEventIds, ...targetEventIds])];
 		const targetSet = new Set(targetEventIds);
 		if (currentSet.size === targetSet.size && [...targetSet].every((id) => currentSet.has(id))) {
 			if (mainTagSet.has(tag) || mainTagSet.has(ptag)) mainOk++;

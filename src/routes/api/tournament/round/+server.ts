@@ -107,6 +107,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 				tournament.brackets.redemption = prebuildSplitRedemption(mainBracket);
 				if (!tournament.startggSync) tournament.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
 				tournament.startggSync.redemptionHeld = true;
+				tournament.startggSync.mainBracketPushed = false;
 			}
 		} else {
 			tournament.brackets = {
