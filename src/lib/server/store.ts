@@ -632,3 +632,20 @@ export async function getSyncProgress(): Promise<SyncProgress | null> {
 	if (!raw) return null;
 	return typeof raw === 'string' ? (JSON.parse(raw) as SyncProgress) : raw;
 }
+
+// Every call the registration cron receives, newest first. Without this there is no way
+// to tell "the scheduler never called" from "it called and the hub decided not to post".
+const DISCORD_CRON_LOG_KEY = 'discord:cron:log';
+
+export interface DiscordCronRun { at: number; fired: boolean; reason: string }
+
+export async function recordDiscordCronRun(run: DiscordCronRun): Promise<void> {
+	const redis = getRedis();
+	await redis.lpush(DISCORD_CRON_LOG_KEY, JSON.stringify(run));
+	await redis.ltrim(DISCORD_CRON_LOG_KEY, 0, 29);
+}
+
+export async function getDiscordCronRuns(): Promise<DiscordCronRun[]> {
+	const raw = await getRedis().lrange<DiscordCronRun | string>(DISCORD_CRON_LOG_KEY, 0, 29);
+	return raw.map((r) => (typeof r === 'string' ? (JSON.parse(r) as DiscordCronRun) : r));
+}

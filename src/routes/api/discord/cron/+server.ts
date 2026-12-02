@@ -16,7 +16,7 @@
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { sendMessage, buildAnnouncementMessage } from '$lib/server/discord';
-import { getDiscordConfig } from '$lib/server/store';
+import { getDiscordConfig, recordDiscordCronRun } from '$lib/server/store';
 import { setRegistrationPublished } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 
@@ -67,6 +67,7 @@ async function handleCron(request: Request) {
 
 	// Respect the pause flag — skip all Discord actions when paused.
 	if (config.paused) {
+		await recordDiscordCronRun({ at: nowUtcMs, fired: false, reason: 'bot is paused' }).catch(() => {});
 		return Response.json({ ok: true, fired: false, reason: 'bot is paused' });
 	}
 
@@ -123,6 +124,7 @@ async function handleCron(request: Request) {
 
 	// Motivational messages are handled by /api/discord/motivational-cron (separate QStash schedule)
 
+	await recordDiscordCronRun({ at: nowUtcMs, fired, reason: results.join('; ') }).catch(() => {});
 	return Response.json({ ok: true, fired, reason: results.join('; ') });
 }
 
