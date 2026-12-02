@@ -17,6 +17,7 @@
  */
 
 import type { RequestHandler } from './$types';
+import { vancouverToUnix, vancouverWallClock } from '$lib/vancouver-time';
 import { env } from '$env/dynamic/private';
 import { getEventConfig, saveEventConfig, getDiscordConfig, saveDiscordConfig } from '$lib/server/store';
 import {
@@ -56,62 +57,22 @@ const WEEKLY_EVENT_HOURS = 4;
 const ONE_OFF_EVENT_HOURS = 5;
 
 function getTimestampsForDate(dateStr: string, hour: number): { startAt: number; endAt: number } {
-	const timeStr = `${dateStr}T${String(hour).padStart(2, '0')}:00:00`;
-
-	const formatter = new Intl.DateTimeFormat('en-US', {
-		timeZone: 'America/Los_Angeles',
-		timeZoneName: 'shortOffset'
-	});
-	const parts = formatter.formatToParts(new Date(`${timeStr}Z`));
-	const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT-8';
-	const offsetMatch = tzPart.match(/GMT([+-]\d+)/);
-	const offsetHours = offsetMatch ? parseInt(offsetMatch[1]) : -8;
-
-	const startAt = Math.floor(new Date(`${timeStr}Z`).getTime() / 1000) - offsetHours * 3600;
-	const endAt = startAt + ONE_OFF_EVENT_HOURS * 3600;
-
-	return { startAt, endAt };
+	const [year, month, day] = dateStr.split('-').map(Number);
+	const startAt = vancouverToUnix(year, month, day, hour);
+	return { startAt, endAt: startAt + ONE_OFF_EVENT_HOURS * 3600 };
 }
 
 function getNextMondayTimestamps(): { startAt: number; endAt: number } {
-	const now = new Date();
-
-	// Find next Monday in Pacific time
-	const pacific = new Date(
-		now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' })
-	);
-
-	const dayOfWeek = pacific.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+	// Next Monday at 6 PM, Vancouver time.
+	const local = vancouverWallClock();
+	const dayOfWeek = local.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
 	// If today is Tuesday (2), next Monday is 6 days away
 	let daysUntilMonday = (1 - dayOfWeek + 7) % 7;
 	if (daysUntilMonday === 0) daysUntilMonday = 7;
+	const monday = new Date(local.getTime() + daysUntilMonday * 86_400_000);
 
-	// Build the target date in Pacific time: next Monday at 6 PM
-	const targetDate = new Date(pacific);
-	targetDate.setDate(targetDate.getDate() + daysUntilMonday);
-	targetDate.setHours(18, 0, 0, 0);
-
-	// Convert to UTC by constructing a date string with the Pacific timezone
-	const year = targetDate.getFullYear();
-	const month = String(targetDate.getMonth() + 1).padStart(2, '0');
-	const day = String(targetDate.getDate()).padStart(2, '0');
-	const dateStr = `${year}-${month}-${day}T18:00:00`;
-
-	// Use Intl to get the actual offset for that date in Pacific time
-	const formatter = new Intl.DateTimeFormat('en-US', {
-		timeZone: 'America/Los_Angeles',
-		timeZoneName: 'shortOffset'
-	});
-	const parts = formatter.formatToParts(new Date(`${dateStr}Z`));
-	const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT-8';
-	const offsetMatch = tzPart.match(/GMT([+-]\d+)/);
-	const offsetHours = offsetMatch ? parseInt(offsetMatch[1]) : -8;
-
-	// startAt = 6 PM Pacific in UTC
-	const startAt = Math.floor(new Date(`${dateStr}Z`).getTime() / 1000) - offsetHours * 3600;
-	const endAt = startAt + WEEKLY_EVENT_HOURS * 3600;
-
-	return { startAt, endAt };
+	const startAt = vancouverToUnix(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate(), 18);
+	return { startAt, endAt: startAt + WEEKLY_EVENT_HOURS * 3600 };
 }
 
 async function handleCreateEvent(request: Request, user?: { email: string }) {

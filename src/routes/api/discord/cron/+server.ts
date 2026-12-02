@@ -19,6 +19,7 @@ import { sendMessage, buildAnnouncementMessage } from '$lib/server/discord';
 import { getDiscordConfig, recordDiscordCronRun } from '$lib/server/store';
 import { setRegistrationPublished } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
+import { VANCOUVER_UTC_OFFSET_HOURS } from '$lib/vancouver-time';
 
 const DAY_MAP: Record<string, number> = {
 	sun: 0,
@@ -30,12 +31,8 @@ const DAY_MAP: Record<string, number> = {
 	sat: 6
 };
 
-// Vancouver time. British Columbia stopped changing clocks in 2026 and is UTC-7 all
-// year. This is a fixed number on purpose: asking Intl for America/Vancouver gives UTC-8
-// in winter on any runtime whose timezone data predates the change (Node 22 does), and
-// America/Los_Angeles still falls back. Either way the hub was an hour behind from
-// November to March and skipped the announcement as "not time yet".
-const PST_OFFSET_HOURS = 7;
+// Fixed UTC-7: see vancouver-time.ts for why this is not looked up.
+const PST_OFFSET_HOURS = VANCOUVER_UTC_OFFSET_HOURS;
 
 function channelId(envKey: string, fallback: string): string {
 	return (env as Record<string, string | undefined>)[envKey] ?? fallback;
