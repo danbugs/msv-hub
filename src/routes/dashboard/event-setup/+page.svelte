@@ -482,7 +482,7 @@
 		<section class="rounded-xl border border-border bg-card p-5">
 			<h2 class="text-lg font-semibold text-foreground mb-2">Manual Event Creation</h2>
 			<p class="text-sm text-muted-foreground mb-4">
-				Events are auto-created every Tuesday at 9 AM PST via QStash.
+				Events are auto-created every Tuesday morning via QStash.
 				Use this to manually trigger the flow or create a one-off event.
 			</p>
 

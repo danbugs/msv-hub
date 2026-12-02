@@ -429,7 +429,7 @@
 		const day = dayLabels[config.registrationDay] ?? config.registrationDay;
 		const h = String(config.registrationHour).padStart(2, '0');
 		const m = String(config.registrationMinute).padStart(2, '0');
-		return `${day} at ${h}:${m} PST`;
+		return `${day} at ${h}:${m} Vancouver time`;
 	});
 
 	const DEFAULT_TEMPLATE =
@@ -561,7 +561,7 @@
 
 				<div>
 					<label for="reg-day" class="block text-sm font-medium text-foreground">
-						Announcement day <span class="text-xs text-muted-foreground">(PST)</span>
+						Announcement day <span class="text-xs text-muted-foreground">(Vancouver time)</span>
 					</label>
 					<select id="reg-day" bind:value={regDayInput} class={inputClass}>
 						{#each days as d}
@@ -571,7 +571,7 @@
 				</div>
 
 				<div>
-					<label for="reg-hour" class="block text-sm font-medium text-foreground">Hour (0–23 PST)</label>
+					<label for="reg-hour" class="block text-sm font-medium text-foreground">Hour (0–23, Vancouver time)</label>
 					<input
 						id="reg-hour"
 						type="number"
