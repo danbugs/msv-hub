@@ -1,7 +1,7 @@
 /**
  * POST /api/discord/cron
  *
- * Called by QStash daily at 8:30 AM PST.
+ * Called by QStash daily at 8:30 AM Vancouver time (15:30 UTC, all year).
  * Protected by Authorization: Bearer <CRON_SECRET> — NOT by session auth.
  *
  * Checks if now (UTC) matches the configured PST announcement day+time within
@@ -30,21 +30,12 @@ const DAY_MAP: Record<string, number> = {
 	sat: 6
 };
 
-// Pacific Time offset — auto-detect PST (UTC-8) vs PDT (UTC-7)
-function getPacificOffsetHours(): number {
-	// Check if a date in Pacific Time is currently in DST
-	const now = new Date();
-	const jan = new Date(now.getFullYear(), 0, 1);
-	const jul = new Date(now.getFullYear(), 6, 1);
-	const janOffset = jan.getTimezoneOffset();
-	const julOffset = jul.getTimezoneOffset();
-	// If we can't detect, check by formatting
-	const formatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'short' });
-	const parts = formatter.formatToParts(now);
-	const tzName = parts.find(p => p.type === 'timeZoneName')?.value ?? '';
-	return tzName === 'PDT' ? 7 : 8;
-}
-const PST_OFFSET_HOURS = getPacificOffsetHours();
+// Vancouver time. British Columbia stopped changing clocks in 2026 and is UTC-7 all
+// year. This is a fixed number on purpose: asking Intl for America/Vancouver gives UTC-8
+// in winter on any runtime whose timezone data predates the change (Node 22 does), and
+// America/Los_Angeles still falls back. Either way the hub was an hour behind from
+// November to March and skipped the announcement as "not time yet".
+const PST_OFFSET_HOURS = 7;
 
 function channelId(envKey: string, fallback: string): string {
 	return (env as Record<string, string | undefined>)[envKey] ?? fallback;
