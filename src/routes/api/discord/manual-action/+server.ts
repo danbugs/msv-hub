@@ -23,6 +23,7 @@ import {
 import { exportAttendees } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 import { generateFastestRegMessage } from '$lib/server/ai';
+import { publicRegistrants } from '$lib/balrog-schedule';
 
 const WAITLIST_CHANNEL_ID = '1193295598166737118';
 const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
@@ -50,19 +51,6 @@ function extractEventLabel(slug: string): string {
 function mention(tag: string, discordId: string): string {
 	return discordId && /^\d{17,20}$/.test(discordId) ? `<@${discordId}>` : tag;
 }
-
-function parseRegTimestamp(raw: string): Date | null {
-	if (!raw) return null;
-	const withComma = raw.replace(/^(\w+ \d{1,2}) (\d{4})/, '$1, $2');
-	let ts = new Date(withComma);
-	if (!isNaN(ts.getTime())) return ts;
-	ts = new Date(raw);
-	return isNaN(ts.getTime()) ? null : ts;
-}
-
-const DAY_MAP: Record<string, number> = {
-	sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6
-};
 
 export const POST: RequestHandler = async ({ request, locals }) => {
 	if (!locals.user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -124,14 +112,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return Response.json({ error: 'Export returned 0 attendees' }, { status: 400 });
 		}
 
-		const targetDow = DAY_MAP[config.registrationDay] ?? 3;
-		const regThreshold = config.registrationHour * 60 + config.registrationMinute;
-
-		const publicRegs = attendees.filter((a) => {
-			const ts = parseRegTimestamp(a.registeredAt);
-			if (!ts) return false;
-			return ts.getDay() === targetDow && ts.getHours() * 60 + ts.getMinutes() >= regThreshold;
-		});
+		const publicRegs = publicRegistrants(attendees, config.registrationDay, config.attendeesAtOpen);
 
 		if (publicRegs.length < 4) {
 			return Response.json({

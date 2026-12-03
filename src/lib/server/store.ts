@@ -30,6 +30,12 @@ export interface DiscordConfig {
 	nearCapAlerted: boolean;
 	/** Set to true once the fastest registrant has been posted for the current event. */
 	fastestRegPosted: boolean;
+	/**
+	 * How many people were already registered (the TOs) when the hub opened registration
+	 * for the current event. Everyone after that many in StartGG's export is a public
+	 * registrant. Null until the hub opens registration itself.
+	 */
+	attendeesAtOpen?: number | null;
 	updatedAt: number;
 }
 
@@ -636,6 +642,7 @@ export async function getSyncProgress(): Promise<SyncProgress | null> {
 // Every call the registration cron receives, newest first. Without this there is no way
 // to tell "the scheduler never called" from "it called and the hub decided not to post".
 const DISCORD_CRON_LOG_KEY = 'discord:cron:log';
+const ATTENDEE_CHECK_LOG_KEY = 'discord:attendee-check:log';
 
 export interface DiscordCronRun { at: number; fired: boolean; reason: string }
 
@@ -648,4 +655,18 @@ export async function recordDiscordCronRun(run: DiscordCronRun): Promise<void> {
 export async function getDiscordCronRuns(): Promise<DiscordCronRun[]> {
 	const raw = await getRedis().lrange<DiscordCronRun | string>(DISCORD_CRON_LOG_KEY, 0, 29);
 	return raw.map((r) => (typeof r === 'string' ? (JSON.parse(r) as DiscordCronRun) : r));
+}
+
+export interface AttendeeCheckRun { at: number; fired: boolean; entrants: number | null; reason: string }
+
+/** Same idea for the waitlist check, which is called every few minutes: keep the last few hours. */
+export async function recordAttendeeCheckRun(run: AttendeeCheckRun): Promise<void> {
+	const redis = getRedis();
+	await redis.lpush(ATTENDEE_CHECK_LOG_KEY, JSON.stringify(run));
+	await redis.ltrim(ATTENDEE_CHECK_LOG_KEY, 0, 99);
+}
+
+export async function getAttendeeCheckRuns(): Promise<AttendeeCheckRun[]> {
+	const raw = await getRedis().lrange<AttendeeCheckRun | string>(ATTENDEE_CHECK_LOG_KEY, 0, 99);
+	return raw.map((r) => (typeof r === 'string' ? (JSON.parse(r) as AttendeeCheckRun) : r));
 }

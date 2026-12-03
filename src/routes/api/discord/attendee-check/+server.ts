@@ -16,17 +16,17 @@ import {
 	getLatestForumThread, shortenSlug, truncateTo100
 } from '$lib/server/discord';
 import {
-	getDiscordConfig, saveDiscordConfig,
+	getDiscordConfig, saveDiscordConfig, recordAttendeeCheckRun,
 	getFastestRegLeaderboard, saveFastestRegLeaderboard, buildLeaderboardText,
 	type FastestRegEntry
 } from '$lib/server/store';
 import { exportAttendees } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 import { generateFastestRegMessage } from '$lib/server/ai';
+import { publicRegistrants } from '$lib/balrog-schedule';
+import { createWaitlistIfCapped } from '$lib/server/waitlist';
 
 const STARTGG_API = 'https://api.start.gg/gql/alpha';
-const WAITLIST_CHANNEL_ID = '1193295598166737118';
-const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
 const FASTEST_REG_FORUM_ID = '1193306596332290088';
 const TALK_TO_BALROG = '1317322917129879562';
 
@@ -86,69 +86,18 @@ async function resolveTournamentId(eventSlug: string): Promise<number | null> {
 	return data?.tournament?.id ?? null;
 }
 
-const DAY_MAP: Record<string, number> = {
-	sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6
-};
-
-/**
- * Parse a StartGG CSV date+time string like "April 8 2026 8:30 AM" or "4/8/2026 8:30 AM".
- * new Date() can't reliably parse "April 8 2026" (no comma), so we normalize first.
- */
-function parseRegTimestamp(raw: string): Date | null {
-	if (!raw) return null;
-
-	// Try adding comma after day number: "April 8 2026" → "April 8, 2026"
-	const withComma = raw.replace(/^(\w+ \d{1,2}) (\d{4})/, '$1, $2');
-	let ts = new Date(withComma);
-	if (!isNaN(ts.getTime())) return ts;
-
-	// Try as-is
-	ts = new Date(raw);
-	if (!isNaN(ts.getTime())) return ts;
-
-	return null;
-}
-
-/**
- * Get the fastest registrants from the StartGG export CSV.
- *
- * The CSV rows are already in registration order (earliest first).
- * We filter out priority registrants — anyone who registered BEFORE
- * the configured public reg day+time (e.g. Wednesday 8:30 AM PST).
- */
+/** The attendees who registered once registration opened to the public, earliest first. */
 async function findFastestRegistrants(
 	tournamentId: number,
 	regDay: string,
-	regHour: number,
-	regMinute: number
+	attendeesAtOpen?: number | null
 ): Promise<{ gamerTag: string; discordId: string; registeredAt: string }[]> {
 	const attendees = await exportAttendees(tournamentId);
-	if (attendees.length === 0) return [];
-
-	const targetDow = DAY_MAP[regDay] ?? 3;
-	const regThresholdMinutes = regHour * 60 + regMinute;
-
-	const results: { gamerTag: string; discordId: string; registeredAt: string }[] = [];
-
-	// CSV timestamps from StartGG are already in Pacific Time — don't convert again
-	for (const a of attendees) {
-		const ts = parseRegTimestamp(a.registeredAt);
-		if (!ts) continue;
-
-		const dow = ts.getDay();
-		const hour = ts.getHours();
-		const minute = ts.getMinutes();
-
-		if (dow === targetDow && hour * 60 + minute >= regThresholdMinutes) {
-			results.push({
-				gamerTag: a.gamerTag,
-				discordId: a.discordId,
-				registeredAt: a.registeredAt
-			});
-		}
-	}
-
-	return results;
+	return publicRegistrants(attendees, regDay, attendeesAtOpen).map((a) => ({
+		gamerTag: a.gamerTag,
+		discordId: a.discordId,
+		registeredAt: a.registeredAt
+	}));
 }
 
 /** Format a mention: Discord <@id> if valid numeric snowflake, otherwise gamer tag. */
@@ -296,17 +245,32 @@ async function handleAttendeeCheck(request: Request) {
 	}
 
 	const config = await getDiscordConfig();
+	const startedAt = Date.now();
+	// Every call is logged, so the dashboard can show when the scheduler last knocked
+	// and what the hub did about it.
+	const logRun = (fired: boolean, entrants: number | null, reason: string) =>
+		recordAttendeeCheckRun({ at: startedAt, fired, entrants, reason }).catch(() => {});
 
 	if (!config.eventSlug) {
+		await logRun(false, null, 'no event slug configured');
 		return Response.json({ ok: true, fired: false, entrants: 0, reason: 'no event slug configured' });
 	}
 
 	if (config.paused) {
+		await logRun(false, null, 'bot is paused');
 		return Response.json({ ok: true, fired: false, entrants: 0, reason: 'bot is paused' });
+	}
+
+	// Nothing left to do for this event: answer without bothering StartGG. This is what
+	// makes it cheap to have the scheduler call all week instead of only on Wednesdays.
+	if (config.waitlistCreated && config.fastestRegPosted) {
+		await logRun(false, null, 'nothing left to do for this event');
+		return Response.json({ ok: true, fired: false, entrants: 0, reason: 'nothing left to do for this event' });
 	}
 
 	const entrantResult = await fetchNumEntrants(config.eventSlug);
 	if (!entrantResult.ok) {
+		await logRun(false, null, `entrant count failed: ${entrantResult.reason}`);
 		await sendMessage(
 			TALK_TO_BALROG,
 			`⚠️ Attendee check failed for \`${config.eventSlug}\`: ${entrantResult.reason}`
@@ -324,12 +288,7 @@ async function handleAttendeeCheck(request: Request) {
 		try {
 			const tournamentId = await resolveTournamentId(config.eventSlug);
 			if (tournamentId) {
-				const sorted = await findFastestRegistrants(
-					tournamentId,
-					config.registrationDay,
-					config.registrationHour,
-					config.registrationMinute
-				);
+				const sorted = await findFastestRegistrants(tournamentId, config.registrationDay, config.attendeesAtOpen);
 
 				if (sorted.length >= 4) {
 					const result = await postFastestRegistrant(config, sorted);
@@ -353,48 +312,21 @@ async function handleAttendeeCheck(request: Request) {
 	}
 
 	// --- Waitlist check ---
-	if (config.waitlistCreated) {
-		results.push('waitlist: already created');
-	} else if (numEntrants >= config.attendeeCap) {
-		const title = truncateTo100(`Waitlist for ${shortenSlug(config.eventSlug)}`);
-
-		const waitlistNote =
-			config.attendeeCap === 32
-				? '\n\nTop 8 of this waitlist get priority registration for next week.'
-				: '';
-
-		const content =
-			`Answer in the thread if you'd like to be added to the waitlist!${waitlistNote}\n\n` +
-			`Please, let me know if you are bringing a setup. For example, "Dantotto setup"`;
-
-		await createForumPost(WAITLIST_CHANNEL_ID, title, content);
-		await saveDiscordConfig({ waitlistCreated: true });
-
-		const shortSlugStr = shortenSlug(config.eventSlug);
-		await sendMessage(
-			ANNOUNCE_CHANNEL_ID,
-			`📢 **${shortSlugStr}** just capped! Add yourself to the waitlist: <#${WAITLIST_CHANNEL_ID}>`
-		).catch(() => { /* best-effort */ });
-
+	try {
+		const waitlist = await createWaitlistIfCapped(config, numEntrants);
+		if (waitlist.created) fired = true;
+		results.push(waitlist.summary);
+	} catch (e) {
+		// Say so where a TO will see it: a silent failure here is a full event with no waitlist.
+		const msg = e instanceof Error ? e.message : String(e);
+		results.push(`waitlist error: ${msg}`);
 		await sendMessage(
 			TALK_TO_BALROG,
-			`✅ Waitlist created for **${shortenSlug(config.eventSlug)}** (${numEntrants}/${config.attendeeCap})`
+			`⚠️ Could not create the waitlist for \`${config.eventSlug}\` (${numEntrants}/${config.attendeeCap}): ${msg}`
 		).catch(() => {});
-
-		fired = true;
-		results.push('waitlist thread created');
-	} else {
-		const threshold = Math.ceil(config.attendeeCap * 0.75);
-		if (numEntrants >= threshold && !config.nearCapAlerted) {
-			await sendMessage(
-				TALK_TO_BALROG,
-				`📊 Attendee check: **${numEntrants}/${config.attendeeCap}** for \`${config.eventSlug}\` — monitoring for cap`
-			).catch(() => {});
-			await saveDiscordConfig({ nearCapAlerted: true });
-		}
-		results.push(`waitlist: ${numEntrants}/${config.attendeeCap}`);
 	}
 
+	await logRun(fired, numEntrants, results.join('; '));
 	return Response.json({ ok: true, fired, entrants: numEntrants, reason: results.join('; ') });
 }
 

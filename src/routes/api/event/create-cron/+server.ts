@@ -292,7 +292,8 @@ async function handleCreateEvent(request: Request, user?: { email: string }) {
 				eventSlug,
 				waitlistCreated: false,
 				nearCapAlerted: false,
-				fastestRegPosted: false
+				fastestRegPosted: false,
+				attendeesAtOpen: null
 			};
 			if (overrides.attendeeCap) discordUpdate.attendeeCap = overrides.attendeeCap;
 			await saveDiscordConfig(discordUpdate);

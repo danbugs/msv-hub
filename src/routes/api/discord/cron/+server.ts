@@ -16,23 +16,11 @@
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { sendMessage, buildAnnouncementMessage } from '$lib/server/discord';
-import { getDiscordConfig, recordDiscordCronRun } from '$lib/server/store';
+import { getDiscordConfig, saveDiscordConfig, recordDiscordCronRun } from '$lib/server/store';
 import { setRegistrationPublished } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
-import { VANCOUVER_UTC_OFFSET_HOURS } from '$lib/vancouver-time';
-
-const DAY_MAP: Record<string, number> = {
-	sun: 0,
-	mon: 1,
-	tue: 2,
-	wed: 3,
-	thu: 4,
-	fri: 5,
-	sat: 6
-};
-
-// Fixed UTC-7: see vancouver-time.ts for why this is not looked up.
-const PST_OFFSET_HOURS = VANCOUVER_UTC_OFFSET_HOURS;
+import { isAnnouncementDue, minutesFromRegistrationTime, ANNOUNCEMENT_WINDOW_MINUTES } from '$lib/balrog-schedule';
+import { createWaitlistIfCapped } from '$lib/server/waitlist';
 
 function channelId(envKey: string, fallback: string): string {
 	return (env as Record<string, string | undefined>)[envKey] ?? fallback;
@@ -49,16 +37,7 @@ async function handleCron(request: Request) {
 		return Response.json({ ok: false, fired: false, reason: 'Unauthorized' }, { status: 401 });
 	}
 
-	const now = new Date();
-	const nowUtcMs = now.getTime();
-
-	// Convert current UTC time to PST minutes-of-week.
-	const pstMs = nowUtcMs - PST_OFFSET_HOURS * 60 * 60 * 1000;
-	const pstDate = new Date(pstMs);
-	const pstDayOfWeek = pstDate.getUTCDay(); // 0=Sun
-	const pstHour = pstDate.getUTCHours();
-	const pstMinute = pstDate.getUTCMinutes();
-	const pstTotalMinutes = pstDayOfWeek * 24 * 60 + pstHour * 60 + pstMinute;
+	const nowUtcMs = Date.now();
 
 	const config = await getDiscordConfig();
 
@@ -73,23 +52,22 @@ async function handleCron(request: Request) {
 
 	// --- Announcement check ---
 	if (config.eventSlug) {
-		const targetDay = DAY_MAP[config.registrationDay] ?? 3;
-		const targetMinutes = targetDay * 24 * 60 + config.registrationHour * 60 + config.registrationMinute;
+		const wrappedDiff = minutesFromRegistrationTime(nowUtcMs, config);
 
-		const diff = Math.abs(pstTotalMinutes - targetMinutes);
-		// Handle week wrap (e.g. Sunday midnight edge case).
-		const wrappedDiff = Math.min(diff, 7 * 24 * 60 - diff);
-
-		if (wrappedDiff <= 15) {
+		if (isAnnouncementDue(nowUtcMs, config)) {
 			// Auto-open registration before sending announcement
 			try {
 				const slugMatch = config.eventSlug.match(/tournament\/([^/]+)/);
 				if (slugMatch) {
-					const tData = await gql<{ tournament: { id: number } }>(
-						'query($slug:String!){tournament(slug:$slug){id}}',
+					const tData = await gql<{ tournament: { id: number; numAttendees: number | null } }>(
+						'query($slug:String!){tournament(slug:$slug){id numAttendees}}',
 						{ slug: slugMatch[1] }
 					);
 					if (tData?.tournament?.id) {
+						// Whoever is registered before the doors open is a TO, not a fast registrant.
+						if (typeof tData.tournament.numAttendees === 'number') {
+							await saveDiscordConfig({ attendeesAtOpen: tData.tournament.numAttendees });
+						}
 						const openResult = await setRegistrationPublished(tData.tournament.id, true);
 						results.push(openResult.ok ? 'registration opened' : `open reg failed: ${openResult.error}`);
 					}
@@ -113,10 +91,28 @@ async function handleCron(request: Request) {
 				results.push(`announcement failed: ${msg}`);
 			}
 		} else {
-			results.push(`announcement skipped (diff=${wrappedDiff}m, window=±15m)`);
+			results.push(`announcement skipped (${wrappedDiff} min from the registration time, window ±${ANNOUNCEMENT_WINDOW_MINUTES})`);
 		}
 	} else {
 		results.push('announcement skipped (no event slug configured)');
+	}
+
+	// Safety net for the waitlist. The frequent check is a separate schedule, and if that
+	// one is not running when the event fills up, this daily call still catches it.
+	if (config.eventSlug && !config.waitlistCreated && !fired) {
+		try {
+			const eData = await gql<{ event: { numEntrants: number | null } }>(
+				'query($slug:String!){event(slug:$slug){numEntrants}}',
+				{ slug: config.eventSlug }
+			);
+			const numEntrants = eData?.event?.numEntrants;
+			if (typeof numEntrants === 'number') {
+				const waitlist = await createWaitlistIfCapped(config, numEntrants, 'by the daily check');
+				results.push(waitlist.summary);
+			}
+		} catch (e) {
+			results.push(`waitlist check error: ${e instanceof Error ? e.message : String(e)}`);
+		}
 	}
 
 	// Motivational messages are handled by /api/discord/motivational-cron (separate QStash schedule)

@@ -1,0 +1,64 @@
+/**
+ * Creating the waitlist thread once an event is full.
+ *
+ * Kept apart from the endpoint that usually calls it so that every scheduled job can run
+ * the same check: the waitlist must not depend on one schedule happening to be awake at
+ * the moment the last spot goes.
+ */
+import { createForumPost, sendMessage, shortenSlug, truncateTo100 } from '$lib/server/discord';
+import { saveDiscordConfig, type DiscordConfig } from '$lib/server/store';
+
+const WAITLIST_CHANNEL_ID = '1193295598166737118';
+const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
+const TALK_TO_BALROG = '1317322917129879562';
+
+export type WaitlistOutcome =
+	| { created: true; summary: string }
+	| { created: false; summary: string };
+
+/**
+ * Create the waitlist thread if the event is at its cap and has none yet.
+ * `how` is added to the note in #talk-to-balrog, e.g. "manually" or "by the daily check".
+ */
+export async function createWaitlistIfCapped(
+	config: Pick<DiscordConfig, 'eventSlug' | 'attendeeCap' | 'waitlistCreated' | 'nearCapAlerted'>,
+	numEntrants: number,
+	how = ''
+): Promise<WaitlistOutcome> {
+	if (config.waitlistCreated) return { created: false, summary: 'waitlist: already created' };
+
+	if (numEntrants < config.attendeeCap) {
+		const threshold = Math.ceil(config.attendeeCap * 0.75);
+		if (numEntrants >= threshold && !config.nearCapAlerted) {
+			await sendMessage(
+				TALK_TO_BALROG,
+				`📊 Attendee check: **${numEntrants}/${config.attendeeCap}** for \`${config.eventSlug}\` — monitoring for cap`
+			).catch(() => {});
+			await saveDiscordConfig({ nearCapAlerted: true });
+		}
+		return { created: false, summary: `waitlist: ${numEntrants}/${config.attendeeCap}` };
+	}
+
+	const shortSlug = shortenSlug(config.eventSlug);
+	const waitlistNote =
+		config.attendeeCap === 32
+			? '\n\nTop 8 of this waitlist get priority registration for next week.'
+			: '';
+	const content =
+		`Answer in the thread if you'd like to be added to the waitlist!${waitlistNote}\n\n` +
+		`Please, let me know if you are bringing a setup. For example, "Dantotto setup"`;
+
+	await createForumPost(WAITLIST_CHANNEL_ID, truncateTo100(`Waitlist for ${shortSlug}`), content);
+	await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true });
+
+	await sendMessage(
+		ANNOUNCE_CHANNEL_ID,
+		`📢 **${shortSlug}** just capped! Add yourself to the waitlist: <#${WAITLIST_CHANNEL_ID}>`
+	).catch(() => { /* best-effort */ });
+	await sendMessage(
+		TALK_TO_BALROG,
+		`✅ Waitlist created${how ? ` ${how}` : ''} for **${shortSlug}** (${numEntrants}/${config.attendeeCap})`
+	).catch(() => {});
+
+	return { created: true, summary: 'waitlist thread created' };
+}

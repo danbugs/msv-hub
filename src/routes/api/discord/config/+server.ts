@@ -75,7 +75,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		...(waitlistCreated !== undefined && { waitlistCreated }),
 		...(nearCapAlerted !== undefined && { nearCapAlerted }),
 		...(fastestRegPosted !== undefined && { fastestRegPosted }),
-		...(slugChanged && { waitlistCreated: false, nearCapAlerted: false, fastestRegPosted: false })
+		...(slugChanged && { waitlistCreated: false, nearCapAlerted: false, fastestRegPosted: false, attendeesAtOpen: null })
 	});
 
 	// Auto-update the cron schedule in .github/workflows/discord-cron.yml
