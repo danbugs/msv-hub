@@ -456,7 +456,32 @@
 		{ value: 'sun', label: 'Sunday' }
 	];
 
-	onMount(loadConfig);
+	// What the scheduler has been doing: when it last called each job and what the hub decided.
+	type JobRun = { at: number; fired: boolean; reason: string };
+	type ScheduleStatus = {
+		now: number;
+		announcement: { nextAt: number; willPost: boolean; blockedBy: string | null; lastCall: JobRun | null; lastPost: JobRun | null };
+		waitlist: { created: boolean; lastCall: JobRun | null; callsLast24h: number };
+	};
+	let scheduleStatus = $state<ScheduleStatus | null>(null);
+	async function loadScheduleStatus() {
+		try {
+			const res = await fetch('/api/discord/schedule-status');
+			if (res.ok) scheduleStatus = await res.json();
+		} catch { /* shown as "unknown" */ }
+	}
+	const vancouverTime = (ms: number) =>
+		new Date(ms - 7 * 3600_000).toLocaleString('en-CA', {
+			timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+		});
+	function ago(ms: number, now: number): string {
+		const minutes = Math.max(0, Math.round((now - ms) / 60000));
+		if (minutes < 60) return `${minutes} min ago`;
+		if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;
+		return `${Math.round(minutes / 1440)} days ago`;
+	}
+
+	onMount(() => { loadConfig(); loadScheduleStatus(); });
 </script>
 
 <main class="mx-auto max-w-3xl px-4 py-8">
@@ -783,12 +808,58 @@
 			{#if announceDone}<p class="mt-2 text-xs text-success">Sent to #announcements.</p>{/if}
 		</div>
 
+		<!-- Scheduler activity -->
+		<div class="mt-3 rounded-lg border border-border bg-card/50 p-4">
+			<div class="flex items-center justify-between">
+				<p class="text-sm font-medium text-foreground">Scheduler activity</p>
+				<button onclick={loadScheduleStatus} class="text-xs text-muted-foreground hover:text-foreground">Refresh</button>
+			</div>
+			{#if !scheduleStatus}
+				<p class="mt-1 text-xs text-muted-foreground">Unknown.</p>
+			{:else}
+				{@const a = scheduleStatus.announcement}
+				{@const w = scheduleStatus.waitlist}
+				{@const quietMinutes = w.lastCall ? Math.round((scheduleStatus.now - w.lastCall.at) / 60000) : null}
+				<div class="mt-2 space-y-2 text-xs text-muted-foreground">
+					<div>
+						<p class="text-foreground">Registration announcement</p>
+						<p>
+							Next: {vancouverTime(a.nextAt)} Vancouver time.
+							{#if a.willPost}
+								<span class="text-success">If QStash calls then, the hub will open registration and post.</span>
+							{:else}
+								<span class="text-warning">The hub will not post then: {a.blockedBy ?? 'the time does not match'}.</span>
+							{/if}
+						</p>
+						<p>
+							Last call from QStash:
+							{#if a.lastCall}{vancouverTime(a.lastCall.at)} ({ago(a.lastCall.at, scheduleStatus.now)}) — {a.lastCall.reason}{:else}none logged yet{/if}
+						</p>
+					</div>
+					<div>
+						<p class="text-foreground">Waitlist check</p>
+						<p>
+							Last call from QStash:
+							{#if w.lastCall}{vancouverTime(w.lastCall.at)} ({ago(w.lastCall.at, scheduleStatus.now)}) — {w.lastCall.reason}{:else}none logged yet{/if}
+						</p>
+						<p>Calls in the last 24 hours: {w.callsLast24h}.</p>
+						{#if !w.created && config.eventSlug && !config.paused && (quietMinutes === null || quietMinutes > 20)}
+							<p class="text-warning">
+								QStash has not called the waitlist check {quietMinutes === null ? 'since logging started' : `for ${ago(w.lastCall!.at, scheduleStatus.now).replace(' ago', '')}`}.
+								If the event fills up now, the waitlist waits for the next call.
+							</p>
+						{/if}
+					</div>
+				</div>
+			{/if}
+		</div>
+
 		<!-- Waitlist Monitoring -->
 		<div class="mt-3 rounded-lg border border-border bg-card/50 p-4">
 			<div class="flex items-center justify-between">
 				<div class="min-w-0">
 					<p class="text-sm font-medium text-foreground">Waitlist Monitoring</p>
-					<p class="mt-1 text-xs text-muted-foreground">Checks every 5 min on Wednesdays via QStash. Auto-creates waitlist forum when cap is hit.</p>
+					<p class="mt-1 text-xs text-muted-foreground">Creates the waitlist forum post when the cap is hit. It can only do that while QStash is calling the check.</p>
 					<div class="mt-1.5">
 						{#if !config.eventSlug}
 							<span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
