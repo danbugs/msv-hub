@@ -509,7 +509,7 @@
 								class="w-full rounded-lg border border-input bg-secondary px-3 py-2 text-sm text-foreground" />
 						</div>
 						<div>
-							<label class="block text-xs font-medium text-muted-foreground mb-1">Start Hour (PST, 0-23)</label>
+							<label class="block text-xs font-medium text-muted-foreground mb-1">Start Hour (0-23, as StartGG shows it)</label>
 							<input type="number" bind:value={overrideHour} min="0" max="23"
 								class="w-full rounded-lg border border-input bg-secondary px-3 py-2 text-sm text-foreground" />
 						</div>
