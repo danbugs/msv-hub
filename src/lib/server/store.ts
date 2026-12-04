@@ -626,6 +626,11 @@ export async function releaseLock(key: string): Promise<void> {
 	await redis.del(key);
 }
 
+/** Keep a lock this caller holds for longer (or take it outright), whatever its current TTL. */
+export async function holdLock(key: string, ttlSec: number): Promise<void> {
+	await getRedis().set(key, '1', { ex: ttlSec });
+}
+
 export async function isLocked(key: string): Promise<boolean> {
 	return (await getRedis().exists(key)) === 1;
 }

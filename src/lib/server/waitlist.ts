@@ -6,12 +6,13 @@
  * the moment the last spot goes.
  */
 import { createForumPost, sendMessage, shortenSlug, truncateTo100 } from '$lib/server/discord';
-import { saveDiscordConfig, acquireLock, releaseLock, type DiscordConfig } from '$lib/server/store';
+import { saveDiscordConfig, acquireLock, holdLock, releaseLock, type DiscordConfig } from '$lib/server/store';
 
 const WAITLIST_CHANNEL_ID = '1193295598166737118';
 const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
 const TALK_TO_BALROG = '1317322917129879562';
 const CLAIM_TTL_SECONDS = 14 * 24 * 3600;
+const CLAIM_WHILE_CREATING_SECONDS = 120;
 const waitlistClaimKey = (eventSlug: string) => `discord:waitlist-created:${eventSlug}`;
 
 export type WaitlistOutcome =
@@ -42,13 +43,12 @@ export async function createWaitlistIfCapped(
 	}
 
 	// One thread per event, even if two scheduled calls arrive in the same second or the
-	// flag cannot be saved afterwards: the claim below is taken atomically before the thread
-	// is created and kept, so a later call finds it whatever happened to the flag. It is
-	// given back only if the thread itself could not be created.
+	// flag cannot be saved afterwards. The claim is taken atomically before the thread is
+	// created. It starts short, so a call that dies halfway does not block the waitlist for
+	// good, and is kept for two weeks only once the thread exists.
 	const claim = waitlistClaimKey(config.eventSlug);
-	if (!(await acquireLock(claim, CLAIM_TTL_SECONDS))) {
-		if (!config.waitlistCreated) await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true }).catch(() => {});
-		return { created: false, summary: 'waitlist: already created' };
+	if (!(await acquireLock(claim, CLAIM_WHILE_CREATING_SECONDS))) {
+		return { created: false, summary: 'waitlist: already created or being created by another call' };
 	}
 	try {
 		await createWaitlistThread(config);
@@ -56,6 +56,7 @@ export async function createWaitlistIfCapped(
 		await releaseLock(claim).catch(() => {});
 		throw e;
 	}
+	await holdLock(claim, CLAIM_TTL_SECONDS).catch(() => {});
 	await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true }).catch(() => {});
 
 	const shortSlug = shortenSlug(config.eventSlug);
@@ -73,7 +74,7 @@ export async function createWaitlistIfCapped(
 
 /** Record that this event has its waitlist thread (for a thread created by hand). */
 export async function claimWaitlist(eventSlug: string): Promise<void> {
-	if (eventSlug) await acquireLock(waitlistClaimKey(eventSlug), CLAIM_TTL_SECONDS);
+	if (eventSlug) await holdLock(waitlistClaimKey(eventSlug), CLAIM_TTL_SECONDS);
 }
 
 /** Lets the dashboard's "Reset Flag" really allow a second thread for the same event. */
