@@ -297,7 +297,10 @@ async function handleAttendeeCheck(request: Request) {
 				`⚠️ Attendee check failed for \`${config.eventSlug}\`: ${entrantResult.reason}`
 			).catch(() => {});
 		}
-		return Response.json({ ok: false, fired: false, reason: entrantResult.reason }, { status: 502 });
+		return Response.json(
+			{ ok: false, fired, reason: [...results, `entrant count failed: ${entrantResult.reason}`].join('; ') },
+			{ status: 502 }
+		);
 	}
 	const numEntrants = entrantResult.count;
 

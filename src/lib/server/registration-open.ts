@@ -96,11 +96,25 @@ export async function openRegistrationAndAnnounce(): Promise<RegistrationOpenRes
 		try {
 			await sendMessage(channel, message);
 		} catch (e) {
-			// Not recorded as posted, so the next call inside the window tries again.
-			notes.push(`announcement failed: ${e instanceof Error ? e.message : String(e)}`);
+			// Not recorded as posted, so the next call inside the window tries again. By now
+			// registration is open with nobody told, so a TO needs to hear about it.
+			const reason = e instanceof Error ? e.message : String(e);
+			notes.push(`announcement failed: ${reason}`);
+			if (await acquireLock(ALERT_LOCK, 600)) {
+				await sendMessage(
+					TALK_TO_BALROG,
+					`⚠️ Registration for \`${config.eventSlug}\` is open but I could not post the announcement: ${reason}. ` +
+					`I'll retry for ${ANNOUNCEMENT_CATCH_UP_MINUTES} minutes after the registration time; Send Now on the dashboard posts it by hand.`
+				).catch(() => {});
+			}
 			return { posted: false, summary: notes.join('; ') };
 		}
-		await saveDiscordConfig({ announcedEventSlug: config.eventSlug });
+		// The post is out. If this record cannot be written the next call would post it again,
+		// so try more than once before giving up.
+		for (let attempt = 0; attempt < 3; attempt++) {
+			try { await saveDiscordConfig({ announcedEventSlug: config.eventSlug }); break; }
+			catch (e) { if (attempt === 2) notes.push(`could not record the announcement: ${e instanceof Error ? e.message : String(e)}`); }
+		}
 		notes.push('announcement sent');
 		return { posted: true, summary: notes.join('; ') };
 	} finally {

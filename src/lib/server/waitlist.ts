@@ -72,6 +72,11 @@ export async function createWaitlistIfCapped(
 	return { created: true, summary: 'waitlist thread created' };
 }
 
+/** Take the short claim before creating a thread by hand. False if another call holds it. */
+export async function beginWaitlist(eventSlug: string): Promise<boolean> {
+	return acquireLock(waitlistClaimKey(eventSlug), CLAIM_WHILE_CREATING_SECONDS);
+}
+
 /** Record that this event has its waitlist thread (for a thread created by hand). */
 export async function claimWaitlist(eventSlug: string): Promise<void> {
 	if (eventSlug) await holdLock(waitlistClaimKey(eventSlug), CLAIM_TTL_SECONDS);

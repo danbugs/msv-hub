@@ -24,7 +24,7 @@ import { exportAttendees } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 import { generateFastestRegMessage } from '$lib/server/ai';
 import { publicRegistrants } from '$lib/balrog-schedule';
-import { claimWaitlist } from '$lib/server/waitlist';
+import { beginWaitlist, claimWaitlist, forgetWaitlistClaim } from '$lib/server/waitlist';
 
 const WAITLIST_CHANNEL_ID = '1193295598166737118';
 const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
@@ -81,8 +81,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			`Answer in the thread if you'd like to be added to the waitlist!${waitlistNote}\n\n` +
 			`Please, let me know if you are bringing a setup. For example, "Dantotto setup"`;
 
-		await createForumPost(WAITLIST_CHANNEL_ID, title, content);
-		// Same per-event record the scheduled check takes, so it does not create a second thread.
+		// Take the same per-event record the scheduled check takes before creating, so the
+		// two cannot both make a thread if they run in the same moment.
+		if (!(await beginWaitlist(config.eventSlug))) {
+			return Response.json({ error: 'A waitlist for this event already exists or is being created right now. Refresh; use Reset Flag first if you really want another.' }, { status: 409 });
+		}
+		try {
+			await createForumPost(WAITLIST_CHANNEL_ID, title, content);
+		} catch (e) {
+			await forgetWaitlistClaim(config.eventSlug).catch(() => {});
+			throw e;
+		}
 		await claimWaitlist(config.eventSlug).catch(() => {});
 		await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true });
 
