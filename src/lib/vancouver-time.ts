@@ -33,9 +33,19 @@ export function vancouverToUnix(year: number, month: number, day: number, hour: 
  */
 export function startggDisplayTimeToUnix(year: number, month: number, day: number, hour: number, minute = 0): number {
 	const asUtc = Date.UTC(year, month - 1, day, hour, minute);
-	const part = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'shortOffset' })
-		.formatToParts(new Date(asUtc))
+	// The offset depends on the instant, and the instant depends on the offset. Guess from
+	// the wall-clock time read as UTC, then ask again at the instant that guess gives: on
+	// the two Sundays a year when the old rules change the clock, the first answer is the
+	// offset from before the change for a time that falls after it.
+	const firstGuess = asUtc - oldRulesOffsetHours(asUtc) * 3600_000;
+	return Math.floor((asUtc - oldRulesOffsetHours(firstGuess) * 3600_000) / 1000);
+}
+
+const OLD_RULES = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'shortOffset' });
+
+/** UTC offset in hours (negative) under the pre-2026 Vancouver rules, at a given instant. */
+function oldRulesOffsetHours(atMs: number): number {
+	const part = OLD_RULES.formatToParts(new Date(atMs))
 		.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT-8';
-	const offsetHours = Number(part.match(/GMT([+-]\d+)/)?.[1] ?? -8);
-	return Math.floor(asUtc / 1000) - offsetHours * 3600;
+	return Number(part.match(/GMT([+-]\d+)/)?.[1] ?? -8);
 }
