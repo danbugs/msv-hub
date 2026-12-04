@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
 import { getDiscordConfig, saveDiscordConfig } from '$lib/server/store';
+import { forgetWaitlistClaim } from '$lib/server/waitlist';
 import { updateCronSchedule } from '$lib/server/github';
 
 /** GET — return current Discord config */
@@ -63,6 +64,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	// If a new eventSlug is being set and it differs from the stored one, reset
 	// waitlistCreated so the attendee monitor fires for the new event.
 	const slugChanged = eventSlug !== undefined && eventSlug !== current.eventSlug;
+
+	// "Reset Flag" on the dashboard: allow the waitlist to be created again for this event.
+	if (waitlistCreated === false && current.eventSlug) await forgetWaitlistClaim(current.eventSlug).catch(() => {});
 
 	const updated = await saveDiscordConfig({
 		...(eventSlug !== undefined && { eventSlug }),

@@ -460,7 +460,7 @@
 	type JobRun = { at: number; fired: boolean; reason: string };
 	type ScheduleStatus = {
 		now: number;
-		announcement: { nextAt: number; willPost: boolean; blockedBy: string | null; lastCall: JobRun | null; lastPost: JobRun | null };
+		announcement: { nextAt: number; willPost: boolean; onlyOpens: boolean; blockedBy: string | null; lastCall: JobRun | null; lastPost: JobRun | null };
 		waitlist: { created: boolean; lastCall: JobRun | null; callsLastHour: number };
 	};
 	let scheduleStatus = $state<ScheduleStatus | null>(null);
@@ -825,7 +825,9 @@
 						<p class="text-foreground">Registration announcement</p>
 						<p>
 							Next: {vancouverTime(a.nextAt)} Vancouver time.
-							{#if a.willPost}
+							{#if a.willPost && a.onlyOpens}
+								<span class="text-success">The announcement for this event was already sent by hand, so then the hub will only open registration.</span>
+							{:else if a.willPost}
 								<span class="text-success">The hub will open registration and post then, on the weekly call or on the first five-minute check after it.</span>
 							{:else}
 								<span class="text-warning">The hub will not post then: {a.blockedBy ?? 'unknown reason'}.</span>

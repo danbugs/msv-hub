@@ -245,8 +245,10 @@ async function handleAttendeeCheck(request: Request) {
 		return Response.json({ ok: false, fired: false, reason: 'Unauthorized' }, { status: 401 });
 	}
 
-	const config = await getDiscordConfig();
+	let config = await getDiscordConfig();
 	const startedAt = Date.now();
+	const results: string[] = [];
+	let fired = false;
 	// Every call is logged, so the dashboard can show when the scheduler last knocked
 	// and what the hub did about it.
 	const logRun = (fired: boolean, entrants: number | null, reason: string) =>
@@ -268,21 +270,25 @@ async function handleAttendeeCheck(request: Request) {
 		isAnnouncementDueForFrequentCheck(startedAt, config) &&
 		(config.announcedEventSlug !== config.eventSlug || config.registrationOpenedEventSlug !== config.eventSlug)
 	) {
+		// Not a reason to skip the rest: if opening only half-worked, people may already be
+		// registering, and the waitlist check below still has to run.
 		const opened = await openRegistrationAndAnnounce();
-		await logRun(opened.posted, null, opened.summary);
-		return Response.json({ ok: true, fired: opened.posted, entrants: 0, reason: opened.summary });
+		results.push(opened.summary);
+		if (opened.posted) fired = true;
+		config = await getDiscordConfig();
 	}
 
 	// Nothing left to do for this event: answer without bothering StartGG. This is what
 	// makes it cheap to have the scheduler call all week instead of only on Wednesdays.
 	if (config.waitlistCreated && config.fastestRegPosted) {
-		await logRun(false, null, 'nothing left to do for this event');
-		return Response.json({ ok: true, fired: false, entrants: 0, reason: 'nothing left to do for this event' });
+		results.push('nothing left to do for this event');
+		await logRun(fired, null, results.join('; '));
+		return Response.json({ ok: true, fired, entrants: 0, reason: results.join('; ') });
 	}
 
 	const entrantResult = await fetchNumEntrants(config.eventSlug);
 	if (!entrantResult.ok) {
-		await logRun(false, null, `entrant count failed: ${entrantResult.reason}`);
+		await logRun(fired, null, [...results, `entrant count failed: ${entrantResult.reason}`].join('; '));
 		// At most one of these an hour: the check now runs every few minutes all week, and a
 		// StartGG outage would otherwise fill the channel.
 		if (await acquireLock('lock:attendee-check-alert', 3600)) {
@@ -295,12 +301,17 @@ async function handleAttendeeCheck(request: Request) {
 	}
 	const numEntrants = entrantResult.count;
 
-	const results: string[] = [];
-	let fired = false;
-
 	// --- Fastest registrant check ---
-	// Trigger once we have 4+ entrants and haven't posted yet
-	if (!config.fastestRegPosted && numEntrants >= 4) {
+	// Trigger once we have 4+ entrants and haven't posted yet. Not before the hub knows
+	// registration has opened for this event: until then the only people registered are
+	// TOs, and one of them would be named fastest (and the export fetched on every call).
+	const registrationHasOpened =
+		config.registrationOpenedEventSlug === config.eventSlug ||
+		config.attendeesAtOpenFor === config.eventSlug ||
+		config.announcedEventSlug === config.eventSlug;
+	if (!config.fastestRegPosted && !registrationHasOpened) {
+		results.push('fastest reg: waiting for registration to open');
+	} else if (!config.fastestRegPosted && numEntrants >= 4) {
 		try {
 			const tournamentId = await resolveTournamentId(config.eventSlug);
 			if (tournamentId) {
@@ -339,10 +350,14 @@ async function handleAttendeeCheck(request: Request) {
 		// Say so where a TO will see it: a silent failure here is a full event with no waitlist.
 		const msg = e instanceof Error ? e.message : String(e);
 		results.push(`waitlist error: ${msg}`);
-		await sendMessage(
-			TALK_TO_BALROG,
-			`⚠️ Could not create the waitlist for \`${config.eventSlug}\` (${numEntrants}/${config.attendeeCap}): ${msg}`
-		).catch(() => {});
+		// It is retried on every call, so say it once an hour, not every five minutes.
+		if (await acquireLock('lock:waitlist-alert', 3600).catch(() => false)) {
+			await sendMessage(
+				TALK_TO_BALROG,
+				`⚠️ Could not create the waitlist for \`${config.eventSlug}\` (${numEntrants}/${config.attendeeCap}): ${msg}. ` +
+				`I'll keep trying; "Create Now" on the dashboard does it by hand.`
+			).catch(() => {});
+		}
 	}
 
 	await logRun(fired, numEntrants, results.join('; '));

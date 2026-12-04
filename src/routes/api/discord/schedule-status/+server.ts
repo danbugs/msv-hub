@@ -41,6 +41,8 @@ export const GET: RequestHandler = async ({ locals }) => {
 			nextAt,
 			// Sanity check on the rule itself, with the same function the jobs use.
 			willPost: blockedBy === null && isAnnouncementDue(nextAt, config),
+			// Sent by hand already: at the registration time the hub only opens registration.
+			onlyOpens: blockedBy === null && config.announcedEventSlug === config.eventSlug,
 			blockedBy,
 			eventSlug: config.eventSlug,
 			lastCall: cronRuns[0] ?? null,

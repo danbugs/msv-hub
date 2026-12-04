@@ -6,12 +6,13 @@
  * the moment the last spot goes.
  */
 import { createForumPost, sendMessage, shortenSlug, truncateTo100 } from '$lib/server/discord';
-import { getDiscordConfig, saveDiscordConfig, acquireLock, releaseLock, type DiscordConfig } from '$lib/server/store';
+import { saveDiscordConfig, acquireLock, releaseLock, type DiscordConfig } from '$lib/server/store';
 
 const WAITLIST_CHANNEL_ID = '1193295598166737118';
 const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
 const TALK_TO_BALROG = '1317322917129879562';
-const WAITLIST_LOCK = 'lock:waitlist-create';
+const CLAIM_TTL_SECONDS = 14 * 24 * 3600;
+const waitlistClaimKey = (eventSlug: string) => `discord:waitlist-created:${eventSlug}`;
 
 export type WaitlistOutcome =
 	| { created: true; summary: string }
@@ -40,34 +41,24 @@ export async function createWaitlistIfCapped(
 		return { created: false, summary: `waitlist: ${numEntrants}/${config.attendeeCap}` };
 	}
 
-	// Two scheduled calls can arrive in the same second. Only one creates the thread, and
-	// it looks again once it holds the lock in case the other has just finished.
-	if (!(await acquireLock(WAITLIST_LOCK, 60))) return { created: false, summary: 'waitlist: another call is creating it' };
-	try {
-		if ((await getDiscordConfig()).waitlistCreated) return { created: false, summary: 'waitlist: already created' };
-		return await createWaitlist(config, numEntrants, how);
-	} finally {
-		await releaseLock(WAITLIST_LOCK);
+	// One thread per event, even if two scheduled calls arrive in the same second or the
+	// flag cannot be saved afterwards: the claim below is taken atomically before the thread
+	// is created and kept, so a later call finds it whatever happened to the flag. It is
+	// given back only if the thread itself could not be created.
+	const claim = waitlistClaimKey(config.eventSlug);
+	if (!(await acquireLock(claim, CLAIM_TTL_SECONDS))) {
+		if (!config.waitlistCreated) await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true }).catch(() => {});
+		return { created: false, summary: 'waitlist: already created' };
 	}
-}
+	try {
+		await createWaitlistThread(config);
+	} catch (e) {
+		await releaseLock(claim).catch(() => {});
+		throw e;
+	}
+	await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true }).catch(() => {});
 
-async function createWaitlist(
-	config: Pick<DiscordConfig, 'eventSlug' | 'attendeeCap'>,
-	numEntrants: number,
-	how: string
-): Promise<WaitlistOutcome> {
 	const shortSlug = shortenSlug(config.eventSlug);
-	const waitlistNote =
-		config.attendeeCap === 32
-			? '\n\nTop 8 of this waitlist get priority registration for next week.'
-			: '';
-	const content =
-		`Answer in the thread if you'd like to be added to the waitlist!${waitlistNote}\n\n` +
-		`Please, let me know if you are bringing a setup. For example, "Dantotto setup"`;
-
-	await createForumPost(WAITLIST_CHANNEL_ID, truncateTo100(`Waitlist for ${shortSlug}`), content);
-	await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true });
-
 	await sendMessage(
 		ANNOUNCE_CHANNEL_ID,
 		`📢 **${shortSlug}** just capped! Add yourself to the waitlist: <#${WAITLIST_CHANNEL_ID}>`
@@ -78,4 +69,25 @@ async function createWaitlist(
 	).catch(() => {});
 
 	return { created: true, summary: 'waitlist thread created' };
+}
+
+/** Record that this event has its waitlist thread (for a thread created by hand). */
+export async function claimWaitlist(eventSlug: string): Promise<void> {
+	if (eventSlug) await acquireLock(waitlistClaimKey(eventSlug), CLAIM_TTL_SECONDS);
+}
+
+/** Lets the dashboard's "Reset Flag" really allow a second thread for the same event. */
+export async function forgetWaitlistClaim(eventSlug: string): Promise<void> {
+	if (eventSlug) await releaseLock(waitlistClaimKey(eventSlug));
+}
+
+async function createWaitlistThread(config: Pick<DiscordConfig, 'eventSlug' | 'attendeeCap'>): Promise<void> {
+	const waitlistNote =
+		config.attendeeCap === 32
+			? '\n\nTop 8 of this waitlist get priority registration for next week.'
+			: '';
+	const content =
+		`Answer in the thread if you'd like to be added to the waitlist!${waitlistNote}\n\n` +
+		`Please, let me know if you are bringing a setup. For example, "Dantotto setup"`;
+	await createForumPost(WAITLIST_CHANNEL_ID, truncateTo100(`Waitlist for ${shortenSlug(config.eventSlug)}`), content);
 }

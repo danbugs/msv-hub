@@ -78,11 +78,14 @@ export async function openRegistrationAndAnnounce(): Promise<RegistrationOpenRes
 					await sendMessage(
 						TALK_TO_BALROG,
 						`⚠️ Could not open registration for \`${config.eventSlug}\`: ${failure}. ` +
-						`The announcement is held back. I'll retry for ${ANNOUNCEMENT_CATCH_UP_MINUTES} minutes after the registration time; ` +
-						`after that, open registration on StartGG and use Send Now.`
+						(announced
+							? `The announcement already went out, so people will find it closed. `
+							: `The announcement is held back. `) +
+						`I'll retry for ${ANNOUNCEMENT_CATCH_UP_MINUTES} minutes after the registration time; ` +
+						`after that, open registration on StartGG${announced ? '' : ' and use Send Now'}.`
 					).catch(() => {});
 				}
-				return { posted: false, summary: [...notes, 'announcement held back'].join('; ') };
+				return { posted: false, summary: [...notes, announced ? 'registration still closed' : 'announcement held back'].join('; ') };
 			}
 			notes.push('registration opened');
 		}

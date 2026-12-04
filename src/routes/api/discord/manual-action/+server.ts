@@ -24,6 +24,7 @@ import { exportAttendees } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 import { generateFastestRegMessage } from '$lib/server/ai';
 import { publicRegistrants } from '$lib/balrog-schedule';
+import { claimWaitlist } from '$lib/server/waitlist';
 
 const WAITLIST_CHANNEL_ID = '1193295598166737118';
 const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
@@ -81,6 +82,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			`Please, let me know if you are bringing a setup. For example, "Dantotto setup"`;
 
 		await createForumPost(WAITLIST_CHANNEL_ID, title, content);
+		// Same per-event record the scheduled check takes, so it does not create a second thread.
+		await claimWaitlist(config.eventSlug).catch(() => {});
 		await saveDiscordConfig({ waitlistCreated: true, nearCapAlerted: true });
 
 		await sendMessage(
