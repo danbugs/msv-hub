@@ -11,7 +11,7 @@
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { sendMessage, buildAnnouncementMessage } from '$lib/server/discord';
-import { getDiscordConfig } from '$lib/server/store';
+import { getDiscordConfig, saveDiscordConfig } from '$lib/server/store';
 
 function channelId(envKey: string, fallback: string): string {
 	return (env as Record<string, string | undefined>)[envKey] ?? fallback;
@@ -44,6 +44,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 	try {
 		await sendMessage(announceChannelId, message);
+		// A real announcement sent by hand counts: Balrog must not post it again at the
+		// registration time. (It does not open registration; that stays with whoever sent it.)
+		if (!isTest) await saveDiscordConfig({ announcedEventSlug: config.eventSlug });
 		return Response.json({ ok: true, test: isTest, channel: announceChannelId });
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);

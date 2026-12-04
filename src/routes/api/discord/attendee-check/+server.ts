@@ -23,7 +23,8 @@ import {
 import { exportAttendees } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 import { generateFastestRegMessage } from '$lib/server/ai';
-import { publicRegistrants } from '$lib/balrog-schedule';
+import { publicRegistrants, isAnnouncementDueForFrequentCheck } from '$lib/balrog-schedule';
+import { openRegistrationAndAnnounce } from '$lib/server/registration-open';
 import { createWaitlistIfCapped } from '$lib/server/waitlist';
 
 const STARTGG_API = 'https://api.start.gg/gql/alpha';
@@ -259,6 +260,17 @@ async function handleAttendeeCheck(request: Request) {
 	if (config.paused) {
 		await logRun(false, null, 'bot is paused');
 		return Response.json({ ok: true, fired: false, entrants: 0, reason: 'bot is paused' });
+	}
+
+	// This check knocks every few minutes all week, so it can also open registration if the
+	// weekly schedule aimed at the registration time has not done it.
+	if (
+		isAnnouncementDueForFrequentCheck(startedAt, config) &&
+		(config.announcedEventSlug !== config.eventSlug || config.registrationOpenedEventSlug !== config.eventSlug)
+	) {
+		const opened = await openRegistrationAndAnnounce();
+		await logRun(opened.posted, null, opened.summary);
+		return Response.json({ ok: true, fired: opened.posted, entrants: 0, reason: opened.summary });
 	}
 
 	// Nothing left to do for this event: answer without bothering StartGG. This is what

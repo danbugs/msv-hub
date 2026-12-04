@@ -28,6 +28,33 @@ export function minutesFromRegistrationTime(nowMs: number, config: RegistrationT
 	return Math.min(diff, WEEK_MINUTES - diff);
 }
 
+/**
+ * Minutes since the nearest configured registration time: negative before it, positive
+ * after, always within half a week either way.
+ */
+export function minutesAfterRegistrationTime(nowMs: number, config: RegistrationTime): number {
+	const local = new Date(nowMs - VANCOUVER_UTC_OFFSET_HOURS * 3600_000);
+	const nowMinutes = local.getUTCDay() * 1440 + local.getUTCHours() * 60 + local.getUTCMinutes();
+	const target = (DAY_INDEX[config.registrationDay] ?? 3) * 1440 + config.registrationHour * 60 + config.registrationMinute;
+	let after = (nowMinutes - target) % WEEK_MINUTES;
+	if (after > WEEK_MINUTES / 2) after -= WEEK_MINUTES;
+	if (after <= -WEEK_MINUTES / 2) after += WEEK_MINUTES;
+	return after;
+}
+
+/** How long after the registration time the frequent check may still post the announcement. */
+export const ANNOUNCEMENT_CATCH_UP_MINUTES = 20;
+
+/**
+ * For a caller that knocks every few minutes all week: due from the registration time
+ * itself until a little after, never before. (The weekly schedule is aimed at the time
+ * and gets the wider two-sided window; this one would otherwise post up to 15 min early.)
+ */
+export function isAnnouncementDueForFrequentCheck(nowMs: number, config: RegistrationTime): boolean {
+	const after = minutesAfterRegistrationTime(nowMs, config);
+	return after >= 0 && after <= ANNOUNCEMENT_CATCH_UP_MINUTES;
+}
+
 /** Whether a scheduler call arriving at `nowMs` opens registration and posts the announcement. */
 export function isAnnouncementDue(nowMs: number, config: RegistrationTime): boolean {
 	return minutesFromRegistrationTime(nowMs, config) <= ANNOUNCEMENT_WINDOW_MINUTES;

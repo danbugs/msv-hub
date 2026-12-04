@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { isAnnouncementDue, minutesFromRegistrationTime, nextRegistrationTime, publicRegistrants } from './balrog-schedule';
+import {
+	isAnnouncementDue, isAnnouncementDueForFrequentCheck, minutesAfterRegistrationTime,
+	minutesFromRegistrationTime, nextRegistrationTime, publicRegistrants
+} from './balrog-schedule';
 
 const wed830 = { registrationDay: 'wed', registrationHour: 8, registrationMinute: 30 };
 const at = (iso: string) => new Date(iso).getTime();
@@ -29,6 +32,28 @@ describe('registration announcement timing', () => {
 		expect(new Date(nextRegistrationTime(at('2026-12-09T15:00:00Z'), wed830)).toISOString()).toBe('2026-12-09T15:30:00.000Z');
 		expect(new Date(nextRegistrationTime(at('2026-12-09T15:30:00Z'), wed830)).toISOString()).toBe('2026-12-16T15:30:00.000Z');
 		expect(isAnnouncementDue(nextRegistrationTime(at('2026-12-03T06:00:00Z'), wed830), wed830)).toBe(true);
+	});
+});
+
+describe('the every-five-minutes check as a second way to open registration', () => {
+	it('counts minutes before and after the registration time', () => {
+		expect(minutesAfterRegistrationTime(at('2026-12-09T15:30:00Z'), wed830)).toBe(0);
+		expect(minutesAfterRegistrationTime(at('2026-12-09T15:25:00Z'), wed830)).toBe(-5);
+		expect(minutesAfterRegistrationTime(at('2026-12-09T15:45:00Z'), wed830)).toBe(15);
+		// It measures to the nearest registration time: two days after one, three before the next.
+		expect(minutesAfterRegistrationTime(at('2026-12-11T15:30:00Z'), wed830)).toBe(2880);
+		expect(minutesAfterRegistrationTime(at('2026-12-13T15:30:00Z'), wed830)).toBe(-4320);
+		// Across the Saturday/Sunday boundary, where the day number wraps.
+		expect(minutesAfterRegistrationTime(at('2026-12-13T07:01:00Z'), { registrationDay: 'sun', registrationHour: 0, registrationMinute: 0 })).toBe(1);
+		expect(minutesAfterRegistrationTime(at('2026-12-13T06:59:00Z'), { registrationDay: 'sun', registrationHour: 0, registrationMinute: 0 })).toBe(-1);
+	});
+
+	it('never posts early, and posts on any call in the twenty minutes after', () => {
+		const calls = ['15:15', '15:20', '15:25', '15:30', '15:35', '15:40', '15:45', '15:50', '15:55'];
+		const due = calls.filter((hhmm) => isAnnouncementDueForFrequentCheck(at(`2026-12-09T${hhmm}:02Z`), wed830));
+		expect(due).toEqual(['15:30', '15:35', '15:40', '15:45', '15:50']);
+		// Not on another day at the same time.
+		expect(isAnnouncementDueForFrequentCheck(at('2026-12-10T15:30:02Z'), wed830)).toBe(false);
 	});
 });
 
