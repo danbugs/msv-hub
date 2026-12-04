@@ -18,13 +18,31 @@ export const GET: RequestHandler = async ({ locals }) => {
 	const now = Date.now();
 	const nextAt = nextRegistrationTime(now, config);
 
+	// What stands in the way of a post at the next registration time, if anything. The
+	// time itself always matches (it is computed from the same config), so the real
+	// questions are whether Balrog is on, whether an event is set, and whether this
+	// event has already had its announcement: until a new event replaces it, it will not get another.
+	const alreadyDone =
+		!!config.eventSlug &&
+		config.announcedEventSlug === config.eventSlug &&
+		config.registrationOpenedEventSlug === config.eventSlug;
+	const blockedBy = config.paused
+		? 'Balrog is paused'
+		: !config.eventSlug
+			? 'no event is set'
+			: alreadyDone
+				? 'the current event already had its announcement; a new event has to be created first'
+				: null;
+	const hourAgo = now - 3600_000;
+
 	return Response.json({
 		now,
 		announcement: {
 			nextAt,
-			// The same function the scheduled job uses, asked about the next registration time.
-			willPost: !config.paused && !!config.eventSlug && isAnnouncementDue(nextAt, config),
-			blockedBy: config.paused ? 'Balrog is paused' : !config.eventSlug ? 'no event is set' : null,
+			// Sanity check on the rule itself, with the same function the jobs use.
+			willPost: blockedBy === null && isAnnouncementDue(nextAt, config),
+			blockedBy,
+			eventSlug: config.eventSlug,
 			lastCall: cronRuns[0] ?? null,
 			lastPost: cronRuns.find((r) => r.fired) ?? null,
 			recent: cronRuns.slice(0, 8)
@@ -32,9 +50,9 @@ export const GET: RequestHandler = async ({ locals }) => {
 		waitlist: {
 			created: config.waitlistCreated,
 			lastCall: checkRuns[0] ?? null,
-			callsLast24h: checkRuns.filter((r) => now - r.at < 24 * 3600_000).length,
-			// The log holds the last 100 calls; older than that is not known.
-			oldestLogged: checkRuns.at(-1)?.at ?? null,
+			// The log keeps the last 100 calls (about eight hours at one every five minutes),
+			// so an hour is the longest span it can always answer for.
+			callsLastHour: checkRuns.filter((r) => r.at >= hourAgo).length,
 			recent: checkRuns.slice(0, 8)
 		}
 	});

@@ -1,7 +1,7 @@
 /**
  * GET/POST /api/discord/attendee-check
  *
- * Called on a schedule (every 5 min on Wednesdays after reg opens).
+ * Called on a schedule (every 5 minutes, all week).
  * Protected by Authorization: Bearer <CRON_SECRET>.
  *
  * Two jobs:
@@ -16,7 +16,7 @@ import {
 	getLatestForumThread, shortenSlug, truncateTo100
 } from '$lib/server/discord';
 import {
-	getDiscordConfig, saveDiscordConfig, recordAttendeeCheckRun,
+	getDiscordConfig, saveDiscordConfig, recordAttendeeCheckRun, acquireLock,
 	getFastestRegLeaderboard, saveFastestRegLeaderboard, buildLeaderboardText,
 	type FastestRegEntry
 } from '$lib/server/store';
@@ -283,10 +283,14 @@ async function handleAttendeeCheck(request: Request) {
 	const entrantResult = await fetchNumEntrants(config.eventSlug);
 	if (!entrantResult.ok) {
 		await logRun(false, null, `entrant count failed: ${entrantResult.reason}`);
-		await sendMessage(
-			TALK_TO_BALROG,
-			`⚠️ Attendee check failed for \`${config.eventSlug}\`: ${entrantResult.reason}`
-		).catch(() => {});
+		// At most one of these an hour: the check now runs every few minutes all week, and a
+		// StartGG outage would otherwise fill the channel.
+		if (await acquireLock('lock:attendee-check-alert', 3600)) {
+			await sendMessage(
+				TALK_TO_BALROG,
+				`⚠️ Attendee check failed for \`${config.eventSlug}\`: ${entrantResult.reason}`
+			).catch(() => {});
+		}
 		return Response.json({ ok: false, fired: false, reason: entrantResult.reason }, { status: 502 });
 	}
 	const numEntrants = entrantResult.count;
@@ -300,7 +304,10 @@ async function handleAttendeeCheck(request: Request) {
 		try {
 			const tournamentId = await resolveTournamentId(config.eventSlug);
 			if (tournamentId) {
-				const sorted = await findFastestRegistrants(tournamentId, config.registrationDay, config.attendeesAtOpen);
+				const sorted = await findFastestRegistrants(
+					tournamentId, config.registrationDay,
+					config.attendeesAtOpenFor === config.eventSlug ? config.attendeesAtOpen : null
+				);
 
 				if (sorted.length >= 4) {
 					const result = await postFastestRegistrant(config, sorted);

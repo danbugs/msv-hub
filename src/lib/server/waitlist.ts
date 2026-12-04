@@ -6,11 +6,12 @@
  * the moment the last spot goes.
  */
 import { createForumPost, sendMessage, shortenSlug, truncateTo100 } from '$lib/server/discord';
-import { saveDiscordConfig, type DiscordConfig } from '$lib/server/store';
+import { getDiscordConfig, saveDiscordConfig, acquireLock, releaseLock, type DiscordConfig } from '$lib/server/store';
 
 const WAITLIST_CHANNEL_ID = '1193295598166737118';
 const ANNOUNCE_CHANNEL_ID = '1066863301885173800';
 const TALK_TO_BALROG = '1317322917129879562';
+const WAITLIST_LOCK = 'lock:waitlist-create';
 
 export type WaitlistOutcome =
 	| { created: true; summary: string }
@@ -39,6 +40,22 @@ export async function createWaitlistIfCapped(
 		return { created: false, summary: `waitlist: ${numEntrants}/${config.attendeeCap}` };
 	}
 
+	// Two scheduled calls can arrive in the same second. Only one creates the thread, and
+	// it looks again once it holds the lock in case the other has just finished.
+	if (!(await acquireLock(WAITLIST_LOCK, 60))) return { created: false, summary: 'waitlist: another call is creating it' };
+	try {
+		if ((await getDiscordConfig()).waitlistCreated) return { created: false, summary: 'waitlist: already created' };
+		return await createWaitlist(config, numEntrants, how);
+	} finally {
+		await releaseLock(WAITLIST_LOCK);
+	}
+}
+
+async function createWaitlist(
+	config: Pick<DiscordConfig, 'eventSlug' | 'attendeeCap'>,
+	numEntrants: number,
+	how: string
+): Promise<WaitlistOutcome> {
 	const shortSlug = shortenSlug(config.eventSlug);
 	const waitlistNote =
 		config.attendeeCap === 32

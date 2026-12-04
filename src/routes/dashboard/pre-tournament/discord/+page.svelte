@@ -461,7 +461,7 @@
 	type ScheduleStatus = {
 		now: number;
 		announcement: { nextAt: number; willPost: boolean; blockedBy: string | null; lastCall: JobRun | null; lastPost: JobRun | null };
-		waitlist: { created: boolean; lastCall: JobRun | null; callsLast24h: number };
+		waitlist: { created: boolean; lastCall: JobRun | null; callsLastHour: number };
 	};
 	let scheduleStatus = $state<ScheduleStatus | null>(null);
 	async function loadScheduleStatus() {
@@ -826,23 +826,23 @@
 						<p>
 							Next: {vancouverTime(a.nextAt)} Vancouver time.
 							{#if a.willPost}
-								<span class="text-success">If QStash calls then, the hub will open registration and post.</span>
+								<span class="text-success">The hub will open registration and post then, on the weekly call or on the first five-minute check after it.</span>
 							{:else}
-								<span class="text-warning">The hub will not post then: {a.blockedBy ?? 'the time does not match'}.</span>
+								<span class="text-warning">The hub will not post then: {a.blockedBy ?? 'unknown reason'}.</span>
 							{/if}
 						</p>
 						<p>
-							Last call from QStash:
+							Last weekly call from QStash:
 							{#if a.lastCall}{vancouverTime(a.lastCall.at)} ({ago(a.lastCall.at, scheduleStatus.now)}) — {a.lastCall.reason}{:else}none logged yet{/if}
 						</p>
 					</div>
 					<div>
-						<p class="text-foreground">Waitlist check</p>
+						<p class="text-foreground">Five-minute check (waitlist, fastest registrant, and a second trigger for the announcement)</p>
 						<p>
 							Last call from QStash:
 							{#if w.lastCall}{vancouverTime(w.lastCall.at)} ({ago(w.lastCall.at, scheduleStatus.now)}) — {w.lastCall.reason}{:else}none logged yet{/if}
 						</p>
-						<p>Calls in the last 24 hours: {w.callsLast24h}.</p>
+						<p>Calls in the last hour: {w.callsLastHour} (12 expected at one every five minutes).</p>
 						{#if !w.created && config.eventSlug && !config.paused && (quietMinutes === null || quietMinutes > 20)}
 							<p class="text-warning">
 								QStash has not called the waitlist check {quietMinutes === null ? 'since logging started' : `for ${ago(w.lastCall!.at, scheduleStatus.now).replace(' ago', '')}`}.

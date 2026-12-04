@@ -36,6 +36,8 @@ export interface DiscordConfig {
 	 * registrant. Null until the hub opens registration itself.
 	 */
 	attendeesAtOpen?: number | null;
+	/** Event slug `attendeesAtOpen` was counted for; the count is ignored for any other event. */
+	attendeesAtOpenFor?: string;
 	/**
 	 * Event slug the registration announcement was last posted for. While it equals
 	 * `eventSlug` the announcement is not posted again; a new event clears it by being new.

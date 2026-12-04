@@ -112,7 +112,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return Response.json({ error: 'Export returned 0 attendees' }, { status: 400 });
 		}
 
-		const publicRegs = publicRegistrants(attendees, config.registrationDay, config.attendeesAtOpen);
+		const publicRegs = publicRegistrants(
+			attendees, config.registrationDay,
+			config.attendeesAtOpenFor === config.eventSlug ? config.attendeesAtOpen : null
+		);
 
 		if (publicRegs.length < 4) {
 			return Response.json({

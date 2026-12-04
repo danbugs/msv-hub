@@ -1,11 +1,13 @@
 /**
  * POST /api/discord/cron
  *
- * Called by QStash daily at 8:30 AM Vancouver time (15:30 UTC, all year).
+ * Called by QStash once a week at the registration time (Wednesdays 8:30 AM Vancouver
+ * time, 15:30 UTC all year).
  * Protected by Authorization: Bearer <CRON_SECRET> — NOT by session auth.
  *
- * Checks if now (UTC) matches the configured PST announcement day+time within
- * a ±15 min window. If so, fires the announcement.
+ * If the call lands within 15 minutes of the configured announcement day and time
+ * (Vancouver time), it opens registration and posts the announcement. Any other call
+ * only checks whether a full event still needs its waitlist.
  *
  * Also posts a random motivational message to #general if 48h have passed
  * since the last one.

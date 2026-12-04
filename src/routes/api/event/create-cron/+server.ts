@@ -1,7 +1,7 @@
 /**
  * POST /api/event/create-cron
  *
- * Called by QStash every Tuesday at 9 AM PST.
+ * Called by QStash every Tuesday morning.
  * Automates the full event creation flow:
  *   1. Clone tournament from template
  *   2. Update short slug
