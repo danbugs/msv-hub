@@ -18,3 +18,24 @@ export function vancouverWallClock(at: Date = new Date()): Date {
 export function vancouverToUnix(year: number, month: number, day: number, hour: number, minute = 0): number {
 	return Math.floor(Date.UTC(year, month - 1, day, hour + VANCOUVER_UTC_OFFSET_HOURS, minute) / 1000);
 }
+
+/**
+ * Unix seconds for a clock time as StartGG will show it on a Vancouver tournament.
+ *
+ * Not the same as real Vancouver time. StartGG still prints Vancouver events with the old
+ * rules (it labels a December evening "PST", UTC-8), so an event meant to read "6:00 PM"
+ * on its page has to be stored an hour later in winter than 6 PM really is. Los Angeles
+ * still follows those old rules, which is why it is the zone asked for here, and on any
+ * version of the timezone data. Storing the real UTC-7 time makes StartGG show 5:00 PM.
+ *
+ * If StartGG ever catches up, its pages will start showing these events an hour late
+ * and this should become `vancouverToUnix`.
+ */
+export function startggDisplayTimeToUnix(year: number, month: number, day: number, hour: number, minute = 0): number {
+	const asUtc = Date.UTC(year, month - 1, day, hour, minute);
+	const part = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'shortOffset' })
+		.formatToParts(new Date(asUtc))
+		.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT-8';
+	const offsetHours = Number(part.match(/GMT([+-]\d+)/)?.[1] ?? -8);
+	return Math.floor(asUtc / 1000) - offsetHours * 3600;
+}

@@ -17,7 +17,7 @@
  */
 
 import type { RequestHandler } from './$types';
-import { vancouverToUnix, vancouverWallClock } from '$lib/vancouver-time';
+import { startggDisplayTimeToUnix, vancouverWallClock } from '$lib/vancouver-time';
 import { env } from '$env/dynamic/private';
 import { getEventConfig, saveEventConfig, getDiscordConfig, saveDiscordConfig } from '$lib/server/store';
 import {
@@ -58,12 +58,12 @@ const ONE_OFF_EVENT_HOURS = 5;
 
 function getTimestampsForDate(dateStr: string, hour: number): { startAt: number; endAt: number } {
 	const [year, month, day] = dateStr.split('-').map(Number);
-	const startAt = vancouverToUnix(year, month, day, hour);
+	const startAt = startggDisplayTimeToUnix(year, month, day, hour);
 	return { startAt, endAt: startAt + ONE_OFF_EVENT_HOURS * 3600 };
 }
 
 function getNextMondayTimestamps(): { startAt: number; endAt: number } {
-	// Next Monday at 6 PM, Vancouver time.
+	// Next Monday, stored so that StartGG's page reads 6:00 PM (see startggDisplayTimeToUnix).
 	const local = vancouverWallClock();
 	const dayOfWeek = local.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
 	// If today is Tuesday (2), next Monday is 6 days away
@@ -71,7 +71,7 @@ function getNextMondayTimestamps(): { startAt: number; endAt: number } {
 	if (daysUntilMonday === 0) daysUntilMonday = 7;
 	const monday = new Date(local.getTime() + daysUntilMonday * 86_400_000);
 
-	const startAt = vancouverToUnix(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate(), 18);
+	const startAt = startggDisplayTimeToUnix(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate(), 18);
 	return { startAt, endAt: startAt + WEEKLY_EVENT_HOURS * 3600 };
 }
 
