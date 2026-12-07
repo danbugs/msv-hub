@@ -26,12 +26,17 @@ export async function postRoundFinishes(tournament: TournamentState, find: () =>
 		for (const finish of finishes) {
 			if (announced.has(finish.key)) continue;
 			if (!(await claimOnce(setKey, finish.key, CLAIM_TTL_SECONDS))) continue;
-			const sent = await Promise.race([
-				sendMessage(TALK_TO_BALROG, formatRoundFinish(finish, tournament.phaseTimestamps?.swissStartedAt)).then(() => true, () => false),
-				new Promise<boolean>((resolve) => setTimeout(() => resolve(false), DISCORD_PATIENCE_MS))
+			const outcome = await Promise.race([
+				sendMessage(TALK_TO_BALROG, formatRoundFinish(finish, tournament.phaseTimestamps?.swissStartedAt)).then(() => 'sent' as const, () => 'refused' as const),
+				new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), DISCORD_PATIENCE_MS))
 			]);
-			// Not sent: give the claim back so the next result tries again.
-			if (!sent) await unclaim(setKey, finish.key).catch(() => {});
+			if (outcome === 'sent') continue;
+			// Discord said no: give the claim back so a later result tries this round again.
+			// Discord is slow: the post may still land, so keep the claim (no duplicate) and accept
+			// that it may not. Either way stop here: one bad post must cost a report a few seconds
+			// at most, not a few seconds for every round still waiting.
+			if (outcome === 'refused') await unclaim(setKey, finish.key).catch(() => {});
+			break;
 		}
 	} catch (e) {
 		console.error('[round-timing] could not post:', e);

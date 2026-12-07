@@ -40,7 +40,10 @@ function playNight(n: number, winners: number | undefined, seedNum: number) {
 		const winner = rand() < 0.5 ? m.topPlayerId! : m.bottomPlayerId!;
 		if (which === 'main') { main = reportBracketMatch(main, m.id, winner); if (red) red = seatSplitRedemptionArrivals(main, red).bracket; }
 		else red = reportBracketMatch(red!, m.id, winner);
-		played.add(`${which}:${m.id.includes('-GFR-') ? 'GFR' : m.round > 0 ? `W${m.round}` : `L${-m.round}`}`);
+		const justPlayed = `${which}:${m.id.includes('-GFR-') ? 'GFR' : m.round > 0 ? `W${m.round}` : `L${-m.round}`}`;
+		// The strict check: no set is ever played in a round that was already announced.
+		if (announced.has(justPlayed)) early.push(`${justPlayed} (set played after it was announced)`);
+		played.add(justPlayed);
 		const saved = base({ main: asSaved(main), ...(red ? { redemption: asSaved(red) } : {}) });
 		for (const name of ['main', 'redemption'] as const) {
 			const bracket = name === 'main' ? main : red;
