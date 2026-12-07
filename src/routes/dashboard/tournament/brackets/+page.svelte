@@ -247,9 +247,9 @@
 
 	/** Whether a set is best of 5 unless the TO says otherwise in the report modal. */
 	function defaultsToBo5(match: BracketMatch, bracket: BracketState, bracketName: 'main' | 'redemption'): boolean {
-		// Experimental #2: redemption is all best of 3, and main only goes to best of 5
-		// for winners finals, losers finals and grand finals (with the reset).
-		if (isSplitStartMode(tournament?.mode)) return bracketName === 'main' && isFinalsMatch(match, bracket);
+		// Experimental #2: both brackets are best of 3 until their finals, and best of 5 for
+		// winners finals, losers finals and grand finals (with the reset).
+		if (isSplitStartMode(tournament?.mode)) return isFinalsMatch(match, bracket);
 		return bracketName === 'main' ? isTop8Match(match, bracket) : isFinalsMatch(match, bracket);
 	}
 
