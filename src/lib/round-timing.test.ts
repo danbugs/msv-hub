@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bracketRoundFinish, swissRoundFinish, formatRoundFinish, formatDuration, formatVancouverTime } from './round-timing';
+import { finishedBracketRounds, swissRoundFinish, formatRoundFinish, formatDuration, formatVancouverTime } from './round-timing';
 import { generateBracket, reportBracketMatch, prebuildSplitRedemption, seatSplitRedemptionArrivals } from '$lib/server/swiss';
 import type { BracketState, TournamentState } from '$lib/types/tournament';
 
@@ -11,37 +11,71 @@ const base = (brackets: TournamentState['brackets']): TournamentState => ({
 	brackets
 } as unknown as TournamentState);
 
-describe('round finish detection', () => {
-	it('22 players: every round of main and redemption is announced once, on the result that completes it', () => {
-		const players = Array.from({ length: 22 }, (_, i) => ({ entrantId: `p${i + 1}`, seed: i + 1 }));
-		let main: BracketState = generateBracket('main', players, [], undefined, undefined, 11);
-		let red: BracketState = prebuildSplitRedemption(main);
-		const announced: string[] = [];
-		let x = 99; const rand = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 0xffffffff; };
-		for (let guard = 0; guard < 500; guard++) {
-			const open = [
-				...main.matches.filter((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId).map((m) => ['main', m] as const),
-				...red.matches.filter((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId).map((m) => ['redemption', m] as const)
-			];
-			if (!open.length) break;
-			const [which, m] = open[Math.floor(rand() * open.length)];
-			const winner = rand() < 0.5 ? m.topPlayerId! : m.bottomPlayerId!;
-			if (which === 'main') { main = reportBracketMatch(main, m.id, winner); red = seatSplitRedemptionArrivals(main, red).bracket; }
-			else red = reportBracketMatch(red, m.id, winner);
-			const t = base({ main, redemption: red });
-			const finish = bracketRoundFinish(t, which, m.id);
-			const stillOpen = (which === 'main' ? main : red).matches.some((q) => q.round === m.round && q.id.includes('-GFR-') === m.id.includes('-GFR-') && q.topPlayerId && q.bottomPlayerId && !q.winnerId);
-			if (stillOpen) expect(finish, `${which} ${m.id}`).toBeNull();
-			if (finish) {
-				// The dashboard posts once per key; here a key must never come up for an unfinished round.
-				if (!announced.includes(finish.key)) announced.push(finish.key);
-				expect(finish.sets).toBeGreaterThan(0);
+/**
+ * What the dashboard saves is not quite what the bracket engine returns: when a result is
+ * merged into the saved bracket, a bye that the engine advanced keeps its player but is
+ * not always marked with a winner. Finished rounds have to be recognised in that form.
+ */
+const asSaved = (b: BracketState): BracketState => ({
+	...b,
+	matches: b.matches.map((m) => (m.winnerId && !(m.topPlayerId && m.bottomPlayerId) ? { ...m, winnerId: undefined } : m))
+});
+
+/** Play a night to the end in random order; return which rounds were announced and any announced too early. */
+function playNight(n: number, winners: number | undefined, seedNum: number) {
+	const players = Array.from({ length: n }, (_, i) => ({ entrantId: `p${i + 1}`, seed: i + 1 }));
+	let main: BracketState = generateBracket('main', players, [], undefined, undefined, winners);
+	let red: BracketState | undefined = winners ? prebuildSplitRedemption(main) : undefined;
+	const announced = new Set<string>();
+	const early: string[] = [];
+	const played = new Set<string>();
+	let x = seedNum; const rand = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 0xffffffff; };
+	for (let guard = 0; guard < 600; guard++) {
+		const open = [
+			...main.matches.filter((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId).map((m) => ['main', m] as const),
+			...(red?.matches ?? []).filter((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId).map((m) => ['redemption', m] as const)
+		];
+		if (!open.length) break;
+		const [which, m] = open[Math.floor(rand() * open.length)];
+		const winner = rand() < 0.5 ? m.topPlayerId! : m.bottomPlayerId!;
+		if (which === 'main') { main = reportBracketMatch(main, m.id, winner); if (red) red = seatSplitRedemptionArrivals(main, red).bracket; }
+		else red = reportBracketMatch(red!, m.id, winner);
+		played.add(`${which}:${m.id.includes('-GFR-') ? 'GFR' : m.round > 0 ? `W${m.round}` : `L${-m.round}`}`);
+		const saved = base({ main: asSaved(main), ...(red ? { redemption: asSaved(red) } : {}) });
+		for (const name of ['main', 'redemption'] as const) {
+			const bracket = name === 'main' ? main : red;
+			for (const finish of finishedBracketRounds(saved, name)) {
+				const code = finish.key.split(':')[1];
+				const stillToPlay = bracket!.matches.some((q) => (q.id.includes('-GFR-') ? 'GFR' : q.round > 0 ? `W${q.round}` : `L${-q.round}`) === code && q.topPlayerId && q.bottomPlayerId && !q.winnerId);
+				if (stillToPlay) early.push(`${name}:${code}`);
+				announced.add(`${name}:${code}`);
 			}
 		}
-		const labels = announced.map((k) => k.split(':').slice(0, 2).join(':'));
-		// Main at 22: four winners rounds, seven losers rounds, the grand final (and maybe a reset).
-		for (const k of ['main:W1', 'main:W2', 'main:W3', 'main:W4', 'main:W5', 'main:L1', 'main:L7', 'redemption:W1', 'redemption:L1']) expect(labels, k).toContain(k);
-		expect(new Set(labels).size).toBe(labels.length);
+	}
+	// A reset that was created and then dropped is not a round; everything else that had a set is.
+	return { announced, early, played };
+}
+
+describe('round finish detection', () => {
+	it('announces every round that had a set, and none early, at every size and in any order', () => {
+		const missed: string[] = [];
+		const early: string[] = [];
+		for (let n = 16; n <= 32; n++) {
+			for (const winners of [Math.ceil(n / 2), undefined]) {
+				for (const seedNum of [7, 99, 1234]) {
+					const night = playNight(n, winners, seedNum + n);
+					for (const round of night.played) if (!night.announced.has(round)) missed.push(`${n}/${winners ?? 'all'} #${seedNum}: ${round}`);
+					for (const round of night.early) early.push(`${n}/${winners ?? 'all'} #${seedNum}: ${round}`);
+				}
+			}
+		}
+		expect(early).toEqual([]);
+		expect(missed).toEqual([]);
+	});
+
+	it('22 players tonight: the rounds that should exist are the ones announced', () => {
+		const { announced } = playNight(22, 11, 99);
+		for (const k of ['main:W1', 'main:W2', 'main:W3', 'main:W4', 'main:W5', 'main:L1', 'main:L7', 'redemption:W1', 'redemption:W2', 'redemption:L1', 'redemption:L5']) expect([...announced], k).toContain(k);
 	});
 
 	it('a redemption round is not done while a seat in it is still held for someone in main', () => {
@@ -51,14 +85,14 @@ describe('round finish detection', () => {
 		// Play main losers round 1 except one set, then the redemption sets that are ready.
 		const l1 = main.matches.filter((m) => m.round === -1 && m.topPlayerId && m.bottomPlayerId);
 		for (const m of l1.slice(0, -1)) { main = reportBracketMatch(main, m.id, m.topPlayerId!); red = seatSplitRedemptionArrivals(main, red).bracket; }
-		let last = '';
+		let reported = 0;
 		for (let guard = 0; guard < 20; guard++) {
 			const m = red.matches.find((q) => q.round === -1 && q.topPlayerId && q.bottomPlayerId && !q.winnerId);
 			if (!m) break;
-			red = reportBracketMatch(red, m.id, m.topPlayerId!); last = m.id;
+			red = reportBracketMatch(red, m.id, m.topPlayerId!); reported++;
 		}
-		expect(last).not.toBe('');
-		expect(bracketRoundFinish(base({ main, redemption: red }), 'redemption', last)).toBeNull();
+		expect(reported).toBeGreaterThan(0);
+		expect(finishedBracketRounds(base({ main: asSaved(main), redemption: asSaved(red) }), 'redemption').map((f) => f.label)).toEqual([]);
 	});
 
 	it('names the finals, and measures a round from when it could first be played', () => {
@@ -68,15 +102,15 @@ describe('round finish detection', () => {
 		const w1 = b.matches.filter((m) => m.round === 1);
 		b = reportBracketMatch(b, w1[0].id, w1[0].topPlayerId!); stamp(w1[0].id, '2026-12-08T02:10:00Z');
 		b = reportBracketMatch(b, w1[1].id, w1[1].topPlayerId!); stamp(w1[1].id, '2026-12-08T02:14:00Z');
-		const first = bracketRoundFinish(base({ main: b }), 'main', w1[1].id)!;
+		const first = finishedBracketRounds(base({ main: b }), 'main').find((f) => f.label === 'Main WR1')!;
 		expect(first.label).toBe('Main WR1');
 		expect(first.sets).toBe(2);
 		// No set feeds winners round 1, so it runs from the start of brackets (7:00 PM) to 7:14.
 		expect(formatRoundFinish(first, at('2026-12-08T01:00:00Z'))).toBe('⏱️ **Main WR1** done at 7:14 PM · took 14 min · 2 sets · 1 h 14 min since the start');
 		const wf = b.matches.find((m) => m.round === 2)!;
 		b = reportBracketMatch(b, wf.id, wf.topPlayerId!); stamp(wf.id, '2026-12-08T02:30:00Z');
-		const final = bracketRoundFinish(base({ main: b }), 'main', wf.id)!;
-		expect(final.label).toBe('Main Winners Final');
+		const final = finishedBracketRounds(base({ main: b }), 'main').find((f) => f.label === 'Main Winners Final')!;
+		expect(final).toBeDefined();
 		// It could start when the later of its two feeding sets ended, at 7:14.
 		expect(final.finishedAt - final.startedAt!).toBe(16 * 60000);
 	});

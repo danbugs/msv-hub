@@ -33,21 +33,19 @@ export function swissRoundFinish(tournament: TournamentState, number: number): R
 }
 
 /**
- * A bracket round, once nothing in it is left to play. Byes and matches nobody can
- * reach don't count as sets and don't hold the round open; a match still waiting for a
- * player (from an earlier set, or from main in a redemption bracket that is filling) does.
+ * Every round of a bracket in which nothing is left to play and at least one set was
+ * played. Byes and matches nobody can reach don't count as sets and don't hold a round
+ * open; a match still waiting for a player (from an earlier set, or from main in a
+ * redemption bracket that is filling) does.
+ *
+ * All finished rounds are returned, not only the one the latest result belongs to: a
+ * round can also be finished by something that happens elsewhere, such as a player
+ * arriving from main into a seat with nobody opposite. The caller posts each one once.
  */
-export function bracketRoundFinish(
-	tournament: TournamentState,
-	bracketName: 'main' | 'redemption',
-	matchId: string
-): RoundFinish | null {
+export function finishedBracketRounds(tournament: TournamentState, bracketName: 'main' | 'redemption'): RoundFinish[] {
 	const bracket = tournament.brackets?.[bracketName];
-	const reported = bracket?.matches.find((m) => m.id === matchId);
-	if (!bracket || !reported) return null;
+	if (!bracket) return [];
 	const isReset = (m: BracketMatch) => m.id.includes('-GFR-');
-	// The reset shares nothing with the round it is numbered after: it is its own round.
-	const inRound = bracket.matches.filter((m) => m.round === reported.round && isReset(m) === isReset(reported));
 
 	const feeders = new Map<string, BracketMatch[]>();
 	for (const m of bracket.matches) {
@@ -55,20 +53,23 @@ export function bracketRoundFinish(
 			if (next) feeders.set(next, [...(feeders.get(next) ?? []), m]);
 		}
 	}
-	const deadMemo = new Map<string, boolean>();
-	const isDead = (m: BracketMatch): boolean => {
-		const hit = deadMemo.get(m.id);
+	// A match is still open if it has no winner and either has both players, holds a seat
+	// for someone on their way, or can still be sent a player by an open match before it.
+	// One player and nothing that can send another is a bye, whether or not the saved state
+	// has marked it with a winner yet; no players and nothing coming is a match nobody reaches.
+	const openMemo = new Map<string, boolean>();
+	const isOpen = (m: BracketMatch): boolean => {
+		const hit = openMemo.get(m.id);
 		if (hit !== undefined) return hit;
-		deadMemo.set(m.id, false); // guards against a cycle; brackets have none
-		const empty = !m.winnerId && !m.topPlayerId && !m.bottomPlayerId && !m.topPendingSeed && !m.bottomPendingSeed;
-		const dead = empty && (feeders.get(m.id) ?? []).every((f) => !!f.winnerId || isDead(f));
-		deadMemo.set(m.id, dead);
-		return dead;
+		openMemo.set(m.id, false); // guards against a cycle; brackets have none
+		const open = !m.winnerId && (
+			!!(m.topPlayerId && m.bottomPlayerId) ||
+			!!(m.topPendingSeed || m.bottomPendingSeed) ||
+			(feeders.get(m.id) ?? []).some(isOpen)
+		);
+		openMemo.set(m.id, open);
+		return open;
 	};
-	if (inRound.some((m) => !m.winnerId && !isDead(m))) return null;
-
-	const played = inRound.filter(isPlayed);
-	if (played.length === 0) return null;
 
 	const bracketsStartedAt = tournament.phaseTimestamps?.bracketsStartedAt ?? null;
 	// A redemption player arrives when the main set that sent them over is reported.
@@ -92,16 +93,29 @@ export function bracketRoundFinish(
 		if (times.length) return Math.max(...times);
 		return bracketsStartedAt;
 	};
-	const starts = played.map(readyAt).filter((t): t is number => typeof t === 'number');
-	const ends = played.map((m) => m.reportedAt).filter((t): t is number => typeof t === 'number');
 
-	return {
-		key: `${bracketName}:${roundCode(bracket, reported)}:${bracketsStartedAt ?? 0}`,
-		label: `${bracketName === 'main' ? 'Main' : 'Redemption'} ${roundName(bracket, reported)}`,
-		sets: played.length,
-		startedAt: starts.length ? Math.min(...starts) : null,
-		finishedAt: ends.length ? Math.max(...ends) : Date.now()
-	};
+	// The reset shares nothing with the round it is numbered after: it is its own round.
+	const groups = new Map<string, BracketMatch[]>();
+	for (const m of bracket.matches) {
+		const code = roundCode(bracket, m);
+		groups.set(code, [...(groups.get(code) ?? []), m]);
+	}
+	const finishes: RoundFinish[] = [];
+	for (const [code, inRound] of groups) {
+		if (inRound.some(isOpen)) continue;
+		const played = inRound.filter(isPlayed);
+		if (played.length === 0) continue;
+		const starts = played.map(readyAt).filter((t): t is number => typeof t === 'number');
+		const ends = played.map((m) => m.reportedAt).filter((t): t is number => typeof t === 'number');
+		finishes.push({
+			key: `${bracketName}:${code}:${bracketsStartedAt ?? tournament.createdAt ?? 0}`,
+			label: `${bracketName === 'main' ? 'Main' : 'Redemption'} ${roundName(bracket, played[0])}`,
+			sets: played.length,
+			startedAt: starts.length ? Math.min(...starts) : null,
+			finishedAt: ends.length ? Math.max(...ends) : Date.now()
+		});
+	}
+	return finishes.sort((x, y) => x.finishedAt - y.finishedAt);
 }
 
 function roundCode(bracket: BracketState, m: BracketMatch): string {

@@ -684,3 +684,23 @@ export async function getAttendeeCheckRuns(): Promise<AttendeeCheckRun[]> {
 	const raw = await getRedis().lrange<AttendeeCheckRun | string>(ATTENDEE_CHECK_LOG_KEY, 0, 99);
 	return raw.map((r) => (typeof r === 'string' ? (JSON.parse(r) as AttendeeCheckRun) : r));
 }
+
+/**
+ * Once-only markers kept together in one Redis set, so a caller can read every marker
+ * for a tournament in one go and then claim only the new ones.
+ */
+export async function getClaimed(setKey: string): Promise<Set<string>> {
+	return new Set((await getRedis().smembers(setKey)) as string[]);
+}
+
+/** Atomically claim `member`; true only for the first caller. */
+export async function claimOnce(setKey: string, member: string, ttlSec: number): Promise<boolean> {
+	const redis = getRedis();
+	const added = await redis.sadd(setKey, member);
+	await redis.expire(setKey, ttlSec);
+	return added === 1;
+}
+
+export async function unclaim(setKey: string, member: string): Promise<void> {
+	await getRedis().srem(setKey, member);
+}

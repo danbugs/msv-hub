@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/private';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import { sendMessage } from '$lib/server/discord';
 import { swissRoundFinish } from '$lib/round-timing';
-import { postRoundFinish } from '$lib/server/round-timing-post';
+import { postRoundFinishes } from '$lib/server/round-timing-post';
 import { reportSwissMatch, triggerConversionAndCache } from '$lib/server/startgg-reporter';
 import { pushPairingsToPhaseGroup, pushFinalStandingsSeeding, gql, EVENT_PHASES_QUERY, TOURNAMENT_QUERY, fetchPhaseGroups, validateStartGGToken, StartGGAuthError } from '$lib/server/startgg';
 import { addEntrantsToPhase, finalizePlacements, deleteUnplayedSwissRounds } from '$lib/server/startgg-admin';
@@ -604,7 +604,10 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	}
 
 	// Tell the TOs when this result finished its Swiss round, from the state just saved.
-	await postRoundFinish(fresh ?? tournament, () => swissRoundFinish(fresh ?? tournament, targetRound.number));
+	await postRoundFinishes(fresh ?? tournament, () => {
+		const finish = swissRoundFinish(fresh ?? tournament, targetRound.number);
+		return finish ? [finish] : [];
+	});
 
 	// If a winner was changed in a completed round, regenerate the first ACTIVE round
 	// with no reported results. Skip completed rounds in between — they stay untouched.
