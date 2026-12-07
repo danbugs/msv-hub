@@ -231,7 +231,7 @@
 		return match.round <= -(maxAbsLR - 3);
 	}
 
-	/** Redemption finals: only WF, LF, GF, GFR are BO5 */
+	/** Winners finals, losers finals, grand finals and the reset: the sets that go to best of 5. */
 	function isFinalsMatch(match: BracketMatch, bracket: BracketState): boolean {
 		if (match.id.includes('-GFR-')) return true;
 		const positiveRounds = bracket.matches.filter((m) => m.round > 0 && !m.id.includes('-GFR-'));
