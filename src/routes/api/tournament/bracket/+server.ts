@@ -350,7 +350,7 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	}
 	// Tell the TOs when this result finished its round. `tournament.brackets[bracketName]`
 	// is the merged bracket that was just saved.
-	await postRoundFinish(tournament, bracketRoundFinish(tournament, bracketName, matchId));
+	await postRoundFinish(tournament, () => bracketRoundFinish(tournament, bracketName, matchId));
 
 	// Send timing report to #talk-to-balrog when tournament completes
 	if (allComplete) {

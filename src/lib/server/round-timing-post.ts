@@ -14,9 +14,11 @@ import type { TournamentState } from '$lib/types/tournament';
 const TALK_TO_BALROG = '1317322917129879562';
 const CLAIM_TTL_SECONDS = 3 * 24 * 3600;
 
-export async function postRoundFinish(tournament: TournamentState, finish: RoundFinish | null): Promise<void> {
-	if (!finish) return;
+/** `find` works out whether a round just finished; it runs inside the same guard as the post. */
+export async function postRoundFinish(tournament: TournamentState, find: () => RoundFinish | null): Promise<void> {
 	try {
+		const finish = find();
+		if (!finish) return;
 		if (!(await acquireLock(`round-timing:${tournament.slug}:${finish.key}`, CLAIM_TTL_SECONDS))) return;
 		await sendMessage(TALK_TO_BALROG, formatRoundFinish(finish, tournament.phaseTimestamps?.swissStartedAt));
 	} catch (e) {

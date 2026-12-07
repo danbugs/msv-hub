@@ -604,7 +604,7 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	}
 
 	// Tell the TOs when this result finished its Swiss round, from the state just saved.
-	await postRoundFinish(fresh ?? tournament, swissRoundFinish(fresh ?? tournament, targetRound.number));
+	await postRoundFinish(fresh ?? tournament, () => swissRoundFinish(fresh ?? tournament, targetRound.number));
 
 	// If a winner was changed in a completed round, regenerate the first ACTIVE round
 	// with no reported results. Skip completed rounds in between — they stay untouched.
