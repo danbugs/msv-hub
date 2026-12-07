@@ -11,6 +11,8 @@ import { gql, EVENT_PHASES_QUERY, pushBracketSeeding, fetchPhaseGroups, StartGGA
 import { getTournamentParticipants, updateParticipantEvents } from '$lib/server/startgg-admin';
 import { sendMessage } from '$lib/server/discord';
 import { formatTimingReportForDiscord } from '$lib/server/timing-report';
+import { bracketRoundFinish } from '$lib/round-timing';
+import { postRoundFinish } from '$lib/server/round-timing-post';
 
 /** Stations a bracket is playing on right now. */
 function stationsInUse(bracket: BracketState | undefined): Set<number> {
@@ -346,6 +348,10 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 		}
 		await saveTournament(tournament);
 	}
+	// Tell the TOs when this result finished its round. `tournament.brackets[bracketName]`
+	// is the merged bracket that was just saved.
+	await postRoundFinish(tournament, bracketRoundFinish(tournament, bracketName, matchId));
+
 	// Send timing report to #talk-to-balrog when tournament completes
 	if (allComplete) {
 		const TALK_TO_BALROG = '1317322917129879562';
