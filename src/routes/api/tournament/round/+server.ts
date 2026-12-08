@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import { sendMessage } from '$lib/server/discord';
 import { swissRoundFinish } from '$lib/round-timing';
+import { ensureSwissRoundGroup, storedSwissRoundGroup } from '$lib/server/swiss-round-groups';
 import { postRoundFinishes } from '$lib/server/round-timing-post';
 import { reportSwissMatch, triggerConversionAndCache } from '$lib/server/startgg-reporter';
 import { pushPairingsToPhaseGroup, pushFinalStandingsSeeding, gql, EVENT_PHASES_QUERY, TOURNAMENT_QUERY, fetchPhaseGroups, validateStartGGToken, StartGGAuthError } from '$lib/server/startgg';
@@ -339,12 +340,15 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 	tournament.rounds.push(round);
 	tournament.currentRound = nextRound;
 
+	// Make sure this round is linked to its phase group on StartGG before saving: a
+	// tournament created from the seeding page starts out with only round 1 linked.
+	await ensureSwissRoundGroup(tournament, nextRound).catch(() => undefined);
+
 	await saveTournament(tournament);
 
 	// For round 2+, push our custom pairings to StartGG's phase group BEFORE triggering
 	// conversion/caching — the phase group must have the correct seeding first.
-	const roundGroup = tournament.startggPhase1Groups?.find(g => g.roundNumber === nextRound)
-		?? tournament.startggPhase1Groups?.[nextRound - 1];
+	const roundGroup = storedSwissRoundGroup(tournament, nextRound);
 	const pgId = roundGroup?.id;
 	const roundPhaseId = roundGroup?.phaseId ?? tournament.startggPhase1Id;
 	if (nextRound > 1 && roundPhaseId && pgId) {
@@ -590,6 +594,10 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 						fm.startggSetId = m.startggSetId;
 					}
 				}
+			}
+			// Round groups looked up while reporting are worth keeping.
+			if ((tournament.startggPhase1Groups?.length ?? 0) > (fresh.startggPhase1Groups?.length ?? 0)) {
+				fresh.startggPhase1Groups = tournament.startggPhase1Groups;
 			}
 			if (tournament.startggSync) {
 				const freshCacheReady = fresh.startggSync?.cacheReady;

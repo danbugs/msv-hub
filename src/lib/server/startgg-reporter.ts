@@ -10,6 +10,7 @@ import { findSetInPhaseGroup, findSetByEntrants, reportSet, resetSet, gql, PHASE
 import { fetchAdminPhaseGroupSets, fetchAdminPhaseGroupSetsRaw, completeSetViaAdminRest } from '$lib/server/startgg-admin';
 import { saveTournament, getActiveTournament } from '$lib/server/store';
 import type { TournamentState, SwissMatch, BracketMatch, StartggSyncState } from '$lib/types/tournament';
+import { ensureSwissRoundGroup } from '$lib/server/swiss-round-groups';
 
 // ── Bracket entrant ID translation cache ─────────────────────────────────
 // Swiss and bracket events have different entrant IDs for the same players.
@@ -279,8 +280,8 @@ export async function reportSwissMatch(
 		return { ok: false, error: msg };
 	}
 
-	const pgId = (tournament.startggPhase1Groups?.find(g => g.roundNumber === roundNumber)
-		?? tournament.startggPhase1Groups?.[roundNumber - 1])?.id;
+	// Looked up on StartGG if this round was never linked (see swiss-round-groups.ts).
+	const pgId = (await ensureSwissRoundGroup(tournament, roundNumber).catch(() => undefined))?.id;
 	if (!pgId) {
 		const msg = `No phase group for round ${roundNumber}`;
 		addError(sync, match.id, msg);

@@ -13,6 +13,7 @@
 
 import type { RequestHandler } from './$types';
 import { getActiveTournament, saveTournament, restoreAttendance } from '$lib/server/store';
+import { fetchSwissRoundGroups } from '$lib/server/swiss-round-groups';
 import {
 	gql, TOURNAMENT_QUERY, EVENT_BY_SLUG_QUERY, EVENT_PHASES_QUERY,
 	pushBracketSeeding, pushFinalStandingsSeeding, fetchPhaseGroups,
@@ -196,6 +197,15 @@ async function _doInitialSync(tournament: Awaited<ReturnType<typeof getActiveTou
 			swissPgId = resolved.pgId;
 			tournament.startggPhase1Groups = [{ id: resolved.pgId, displayIdentifier: '1', phaseId: resolved.phaseId, roundNumber: 1 }];
 		}
+	}
+	// Link the later rounds too. Round 1 alone is enough to start, but round 2 has nowhere
+	// to report to without its own group.
+	if (!isGauntlet && swissEventId) {
+		const linked = new Set((tournament.startggPhase1Groups ?? []).map((g, i) => g.roundNumber ?? i + 1));
+		for (const g of await fetchSwissRoundGroups(swissEventId).catch(() => [])) {
+			if (!linked.has(g.roundNumber)) tournament.startggPhase1Groups = [...(tournament.startggPhase1Groups ?? []), g];
+		}
+		tournament.startggPhase1Groups?.sort((a, b) => (a.roundNumber ?? 0) - (b.roundNumber ?? 0));
 	}
 
 	// Determine target event: Gauntlet targets Main, Default targets Swiss
