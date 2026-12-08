@@ -17,6 +17,9 @@
  */
 
 import type { RequestHandler } from './$types';
+
+// The job waits on StartGG between steps (up to a minute for the cloned events alone).
+export const config = { maxDuration: 300 };
 import { startggDisplayTimeToUnix, vancouverWallClock } from '$lib/vancouver-time';
 import { env } from '$env/dynamic/private';
 import { getEventConfig, saveEventConfig, getDiscordConfig, saveDiscordConfig } from '$lib/server/store';
@@ -144,8 +147,16 @@ async function handleCreateEvent(request: Request, user?: { email: string }) {
 		return Response.json({ ok: false, steps: log, error: 'Clone failed — aborting' });
 	}
 
-	// Give start.gg time to propagate the cloned tournament's events
-	await new Promise<void>((r) => setTimeout(r, 5000));
+	// StartGG copies the events a little after the tournament itself. Asking for them too
+	// early is what made "Publish events" and "Fetch registration info" fail for #160, so
+	// wait until they can be read (up to a minute) instead of a fixed five seconds.
+	await step('Wait for StartGG to copy the events', async () => {
+		for (let attempt = 1; attempt <= 12; attempt++) {
+			await new Promise<void>((r) => setTimeout(r, 5000));
+			if (tournamentSlug && (await getTournamentRegistrationInfo(tournamentSlug).catch(() => null))) return `Events ready after ${attempt * 5} s`;
+		}
+		throw new Error('Events still not readable after 60 s');
+	});
 
 	// Step 2: Update short slug and basic details
 	const slugToUse = overrides.shortSlug ?? config.shortSlug;
