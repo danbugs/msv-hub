@@ -340,11 +340,14 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 	tournament.rounds.push(round);
 	tournament.currentRound = nextRound;
 
-	// Make sure this round is linked to its phase group on StartGG before saving: a
-	// tournament created from the seeding page starts out with only round 1 linked.
-	await ensureSwissRoundGroup(tournament, nextRound).catch(() => undefined);
-
 	await saveTournament(tournament);
+
+	// Make sure this round is linked to its phase group on StartGG: a tournament created
+	// before every round was linked starts out with only round 1. The round is saved
+	// first, so a slow StartGG here cannot lose it.
+	const linkedBefore = tournament.startggPhase1Groups?.length ?? 0;
+	await ensureSwissRoundGroup(tournament, nextRound).catch(() => undefined);
+	if ((tournament.startggPhase1Groups?.length ?? 0) !== linkedBefore) await saveTournament(tournament);
 
 	// For round 2+, push our custom pairings to StartGG's phase group BEFORE triggering
 	// conversion/caching — the phase group must have the correct seeding first.
