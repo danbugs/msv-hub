@@ -1205,6 +1205,8 @@ export interface TournamentRegistrationInfo {
 	phaseId: number;
 	passTypeId: number;
 	registrationOptionValueIds: number[];
+	/** "Yes" to the required "Are you 19+?" question, when the event asks it. */
+	adultYesValueId?: number;
 }
 
 /**
@@ -1250,7 +1252,7 @@ export async function getTournamentRegistrationInfo(
 		name: string;
 		optionType: string;
 		fieldType: string;
-		values: { id: number }[];
+		values: { id: number; name?: string }[];
 	};
 	type RegData = {
 		tournament: { registrationOptions: RegOpt[] };
@@ -1260,7 +1262,7 @@ export async function getTournamentRegistrationInfo(
 			tournament(id: $id) {
 				registrationOptions {
 					id name optionType fieldType
-					values { id }
+					values { id name }
 				}
 			}
 		}`,
@@ -1277,7 +1279,6 @@ export async function getTournamentRegistrationInfo(
 	//  1. "bring a setup" → first value (Yes)
 	//  2. "past Wednesday" → second value (No)
 	//  3. "livestream" → checkbox value (checked=true)
-	//  4. "19+" → checkbox value (checked=true), when the event asks
 	const regOptionValueIds: number[] = [];
 
 	const setupOpt = opts.find((o) => o.name?.toLowerCase().includes('bring a setup'));
@@ -1295,18 +1296,17 @@ export async function getTournamentRegistrationInfo(
 		regOptionValueIds.push(Number(livestreamOpt.values[0].id));
 	}
 
-	// "Are you 19+?" checkbox: the TOs are. Ticked so their registration still goes
-	// through if the question is ever made required.
+	// "Are you 19+?" is a required Yes/No question and the TOs are. Kept apart from the
+	// three above because registration sends those by position.
 	const adultOpt = opts.find((o) => /\b19\s*\+/.test(o.name ?? ''));
-	if (adultOpt?.values?.length) {
-		regOptionValueIds.push(Number(adultOpt.values[0].id));
-	}
+	const adultYes = adultOpt?.values?.find((v) => v.name?.trim().toLowerCase() === 'yes');
 
 	return {
 		eventId: swissEvent.id,
 		phaseId,
 		passTypeId,
-		registrationOptionValueIds: regOptionValueIds
+		registrationOptionValueIds: regOptionValueIds,
+		...(adultYes && { adultYesValueId: Number(adultYes.id) })
 	};
 }
 
@@ -1344,6 +1344,9 @@ export async function registerTOForTournament(
 			valueId: regInfo.registrationOptionValueIds[2],
 			selection: { checked: true }
 		});
+	}
+	if (regInfo.adultYesValueId) {
+		registrationOptions.push({ paid: false, valueId: regInfo.adultYesValueId });
 	}
 
 	const variables = {
