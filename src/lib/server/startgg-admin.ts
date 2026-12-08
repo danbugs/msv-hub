@@ -1277,6 +1277,7 @@ export async function getTournamentRegistrationInfo(
 	//  1. "bring a setup" → first value (Yes)
 	//  2. "past Wednesday" → second value (No)
 	//  3. "livestream" → checkbox value (checked=true)
+	//  4. "19+" → checkbox value (checked=true), when the event asks
 	const regOptionValueIds: number[] = [];
 
 	const setupOpt = opts.find((o) => o.name?.toLowerCase().includes('bring a setup'));
@@ -1292,6 +1293,13 @@ export async function getTournamentRegistrationInfo(
 	const livestreamOpt = opts.find((o) => o.name?.toLowerCase().includes('livestream'));
 	if (livestreamOpt?.values?.length) {
 		regOptionValueIds.push(Number(livestreamOpt.values[0].id));
+	}
+
+	// "Are you 19+?" checkbox: the TOs are. Ticked so their registration still goes
+	// through if the question is ever made required.
+	const adultOpt = opts.find((o) => /\b19\s*\+/.test(o.name ?? ''));
+	if (adultOpt?.values?.length) {
+		regOptionValueIds.push(Number(adultOpt.values[0].id));
 	}
 
 	return {
