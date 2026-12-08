@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { finishedBracketRounds, swissRoundFinish, formatRoundFinish, formatDuration, formatVancouverTime } from './round-timing';
+import { finishedBracketRounds, swissRoundFinish, formatRoundFinish, formatDuration, formatVancouverTime, staleCalledSets, formatStaleSets } from './round-timing';
+import { readFileSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { generateBracket, reportBracketMatch, prebuildSplitRedemption, seatSplitRedemptionArrivals } from '$lib/server/swiss';
 import type { BracketState, TournamentState } from '$lib/types/tournament';
 
 const at = (iso: string) => new Date(iso).getTime();
 const base = (brackets: TournamentState['brackets']): TournamentState => ({
-	slug: 't', name: 't', phase: 'brackets', entrants: [], rounds: [], currentRound: 3,
+	slug: 't', name: 't', phase: 'brackets', entrants: Array.from({ length: 64 }, (_, i) => ({ id: `p${i + 1}`, gamerTag: `Tag${i + 1}` })), rounds: [], currentRound: 3,
 	settings: { numRounds: 3, numStations: 16, streamStation: 16 }, createdAt: 0, updatedAt: 0,
 	phaseTimestamps: { swissStartedAt: at('2026-12-08T01:00:00Z'), bracketsStartedAt: at('2026-12-08T02:00:00Z') },
 	brackets
@@ -109,7 +111,7 @@ describe('round finish detection', () => {
 		expect(first.label).toBe('Main WR1');
 		expect(first.sets).toBe(2);
 		// No set feeds winners round 1, so it runs from the start of brackets (7:00 PM) to 7:14.
-		expect(formatRoundFinish(first, at('2026-12-08T01:00:00Z'))).toBe('⏱️ **Main WR1** done at 7:14 PM · took 14 min · 2 sets · 1 h 14 min since the start');
+		expect(formatRoundFinish(first, at('2026-12-08T01:00:00Z'))).toBe('⏱️ **Main WR1** done at 7:14 PM · took 14 min · 2 sets · last in: Tag2 v Tag3 · 1 h 14 min since the start');
 		const wf = b.matches.find((m) => m.round === 2)!;
 		b = reportBracketMatch(b, wf.id, wf.topPlayerId!); stamp(wf.id, '2026-12-08T02:30:00Z');
 		const final = finishedBracketRounds(base({ main: b }), 'main').find((f) => f.label === 'Main Winners Final')!;
@@ -127,7 +129,7 @@ describe('round finish detection', () => {
 		expect(swissRoundFinish(t, 1)).toBeNull();
 		(round.matches[1] as Record<string, unknown>).winnerId = 'p4';
 		(round.matches[1] as Record<string, unknown>).reportedAt = at('2026-12-08T01:28:00Z');
-		expect(formatRoundFinish(swissRoundFinish(t, 1)!, at('2026-12-08T01:04:00Z'))).toBe('⏱️ **Swiss R1** done at 6:28 PM · took 24 min · 2 sets · 24 min since the start');
+		expect(formatRoundFinish(swissRoundFinish(t, 1)!, at('2026-12-08T01:04:00Z'))).toBe('⏱️ **Swiss R1** done at 6:28 PM · took 24 min · 2 sets · last in: Tag3 v Tag4 · 24 min since the start');
 	});
 
 	it('formats durations and the Vancouver clock', () => {
@@ -135,5 +137,94 @@ describe('round finish detection', () => {
 		expect(formatDuration(120 * 60000)).toBe('2 h');
 		expect(formatVancouverTime(at('2026-12-08T07:05:00Z'))).toBe('12:05 AM');
 		expect(formatVancouverTime(at('2026-12-08T19:00:00Z'))).toBe('12:00 PM');
+	});
+});
+
+describe('slowest set and sets with no result', () => {
+	const T0 = at('2026-12-08T03:00:00Z');
+	const min = (n: number) => T0 + n * 60000;
+	const entrants = Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}`, gamerTag: `Tag${i + 1}` }));
+	const night = (main: BracketState): TournamentState => ({ ...base({ main }), entrants } as unknown as TournamentState);
+	const fresh = () => generateBracket('main', entrants.map((e, i) => ({ entrantId: e.id, seed: i + 1 })), []);
+	const wr1 = (b: BracketState) => b.matches.filter((m) => m.round === 1);
+
+	it('names the set that took longest in a round of several sets', () => {
+		let b = fresh();
+		const lengths = [9, 31, 12, 14];
+		wr1(b).forEach((m, i) => { b = reportBracketMatch(b, m.id, m.topPlayerId!); });
+		b = { ...b, matches: b.matches.map((m) => { const i = wr1(b).findIndex((x) => x.id === m.id); return i < 0 ? m : { ...m, reportedAt: at('2026-12-08T02:00:00Z') + lengths[i] * 60000 }; }) };
+		const finish = finishedBracketRounds(night(b), 'main').find((f) => f.label === 'Main WR1')!;
+		const slow = wr1(b)[1];
+		expect(finish.slowest).toEqual({ players: `Tag${slow.topPlayerId!.slice(1)} v Tag${slow.bottomPlayerId!.slice(1)}`, ms: 31 * 60000 });
+		// That set ran the length of the round, so it is named as the last one in.
+		expect(formatRoundFinish(finish)).toContain(`took 31 min · 4 sets · last in: ${finish.slowest!.players}`);
+		// A round whose sets start at different times gets the set's own length.
+		expect(formatRoundFinish({ ...finish, startedAt: finish.startedAt! - 20 * 60000 })).toContain(`slowest: ${finish.slowest!.players} (31 min)`);
+	});
+
+	it('says nothing about a slowest set in a round of one', () => {
+		const finish = { key: 'k', label: 'Main Grand Final', sets: 1, startedAt: T0, finishedAt: min(20) };
+		expect(formatRoundFinish(finish)).not.toContain('slowest');
+	});
+
+	it('finds a called set only once it has waited long enough', () => {
+		let b = fresh();
+		const [a, c] = wr1(b);
+		b = { ...b, matches: b.matches.map((m) => (m.id === a.id ? { ...m, calledAt: T0, station: 3 } : m.id === c.id ? { ...m, calledAt: min(10) } : m)) };
+		expect(staleCalledSets(night(b), min(14))).toEqual([]);
+		const stale = staleCalledSets(night(b), min(16));
+		expect(stale.map((s) => s.label)).toEqual(['Main WR1']);
+		expect(stale[0]).toMatchObject({ station: 3, minutes: 16, key: `main:${a.id}:${T0}` });
+		expect(formatStaleSets(stale)).toBe(`⏳ No result yet for this set:\n• **Main WR1** · ${stale[0].players} · station 3 · called 16 min ago`);
+		expect(staleCalledSets(night(b), min(26))).toHaveLength(2);
+		// An unfinished night is not nudged about for the rest of the week.
+		expect(staleCalledSets(night(b), min(60 * 24))).toEqual([]);
+	});
+
+	it('ignores sets that are reported, not called, or missing a player', () => {
+		let b = fresh();
+		const [a, c] = wr1(b);
+		b = { ...b, matches: b.matches.map((m) => (m.id === a.id || m.round === 2 ? { ...m, calledAt: T0 } : m)) };
+		b = reportBracketMatch(b, a.id, a.topPlayerId!);
+		// a is reported; c was never called; round 2 sets were "called" but nobody is in both seats.
+		expect(staleCalledSets(night(b), min(60))).toEqual([]);
+		void c;
+	});
+
+	it('gives the finals longer, and is quiet outside the bracket phase', () => {
+		let b = fresh();
+		for (let guard = 0; guard < 40; guard++) {
+			const next = b.matches.find((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId && !/GF/.test(m.id));
+			if (!next) break;
+			b = reportBracketMatch(b, next.id, next.topPlayerId!);
+		}
+		const gf = b.matches.find((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId)!;
+		b = { ...b, matches: b.matches.map((m) => (m.id === gf.id ? { ...m, calledAt: T0 } : m)) };
+		expect(staleCalledSets(night(b), min(20))).toEqual([]);
+		expect(staleCalledSets(night(b), min(25)).map((s) => s.label)).toEqual(['Main Grand Final']);
+		expect(staleCalledSets({ ...night(b), phase: 'completed' } as TournamentState, min(90))).toEqual([]);
+	});
+
+	const saved = `${homedir()}/repos/presentations-docs/reviews/msv-159-night/data/final.json`;
+	it.skipIf(!existsSync(saved))('replays #159: every nudge is for a set that really waited', () => {
+		const raw = JSON.parse(readFileSync(saved, 'utf8'));
+		const done: TournamentState = raw.tournament ?? raw;
+		const all = (['main', 'redemption'] as const).flatMap((n) => done.brackets?.[n]?.matches ?? []);
+		const times = all.flatMap((m) => [m.calledAt, m.reportedAt]).filter((t): t is number => typeof t === 'number');
+		const nudged = new Map<string, number>();
+		for (let now = Math.min(...times); now <= Math.max(...times); now += 5 * 60000) {
+			// The night as it stood at `now`: later results and later calls have not happened yet.
+			const then = { ...done, phase: 'brackets', brackets: Object.fromEntries((['main', 'redemption'] as const).map((n) => [n, { ...done.brackets![n]!, matches: done.brackets![n]!.matches.map((m) => ({ ...m, winnerId: (m.reportedAt ?? Infinity) <= now ? m.winnerId : undefined, calledAt: (m.calledAt ?? Infinity) <= now ? m.calledAt : undefined })) }])) } as unknown as TournamentState;
+			for (const s of staleCalledSets(then, now)) if (!nudged.has(s.key)) nudged.set(s.key, s.minutes);
+		}
+		for (const [key, minutes] of nudged) {
+			const m = all.find((x) => key === `${x.id.split('-')[0]}:${x.id}:${x.calledAt}`)!;
+			expect(m, key).toBeTruthy();
+			expect((m.reportedAt! - m.calledAt!) / 60000).toBeGreaterThanOrEqual(15);
+			expect(minutes).toBeGreaterThanOrEqual(15);
+		}
+		console.log(`#159 replay: ${nudged.size} nudges`, [...nudged.keys()].map((k) => k.split(':')[1]).join(', '));
+		expect(nudged.size).toBeGreaterThan(0);
+		expect(nudged.size).toBeLessThan(all.length / 2);
 	});
 });

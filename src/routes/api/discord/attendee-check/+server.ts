@@ -26,6 +26,7 @@ import { generateFastestRegMessage } from '$lib/server/ai';
 import { publicRegistrants, isAnnouncementDueForFrequentCheck } from '$lib/balrog-schedule';
 import { openRegistrationAndAnnounce } from '$lib/server/registration-open';
 import { createWaitlistIfCapped } from '$lib/server/waitlist';
+import { nudgeStaleSets } from '$lib/server/round-timing-post';
 
 const STARTGG_API = 'https://api.start.gg/gql/alpha';
 const FASTEST_REG_FORUM_ID = '1193306596332290088';
@@ -263,6 +264,11 @@ async function handleAttendeeCheck(request: Request) {
 		await logRun(false, null, 'bot is paused');
 		return Response.json({ ok: true, fired: false, entrants: 0, reason: 'bot is paused' });
 	}
+
+	// On a tournament night this same call is what notices a set that was called a
+	// while ago and still has no result.
+	const nudge = await nudgeStaleSets(startedAt);
+	if (nudge) { results.push(nudge); fired = true; }
 
 	// This check knocks every few minutes all week, so it can also open registration if the
 	// weekly schedule aimed at the registration time has not done it.

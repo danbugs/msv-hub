@@ -14,21 +14,35 @@ export interface RoundFinish {
 	/** When the round could first be played; null if nothing in the state says. */
 	startedAt: number | null;
 	finishedAt: number;
+	/** The set that took longest from "could be played" to "result entered", in rounds of more than one set. */
+	slowest?: { players: string; ms: number };
 }
 
 const isPlayed = (m: BracketMatch) => !!(m.winnerId && m.topPlayerId && m.bottomPlayerId);
+
+function tagLookup(tournament: TournamentState): (id?: string) => string {
+	const tags = new Map(tournament.entrants.map((e) => [e.id, e.gamerTag]));
+	return (id) => (id ? tags.get(id) ?? '?' : '?');
+}
 
 /** Swiss round `number`, once every set in it has a result. */
 export function swissRoundFinish(tournament: TournamentState, number: number): RoundFinish | null {
 	const round = tournament.rounds.find((r) => r.number === number);
 	if (!round || round.matches.length === 0 || round.matches.some((m) => !m.winnerId)) return null;
 	const reported = round.matches.map((m) => m.reportedAt).filter((t): t is number => typeof t === 'number');
+	const tagOf = tagLookup(tournament);
+	const last = round.startedAt
+		? round.matches.filter((m) => typeof m.reportedAt === 'number').sort((a, b) => (b.reportedAt ?? 0) - (a.reportedAt ?? 0))[0]
+		: undefined;
 	return {
 		key: `swiss:${number}:${round.startedAt ?? 0}`,
 		label: `Swiss R${number}`,
 		sets: round.matches.length,
 		startedAt: round.startedAt ?? null,
-		finishedAt: reported.length ? Math.max(...reported) : Date.now()
+		finishedAt: reported.length ? Math.max(...reported) : Date.now(),
+		...(last && round.matches.length > 1 && {
+			slowest: { players: `${tagOf(last.topPlayerId)} v ${tagOf(last.bottomPlayerId)}`, ms: (last.reportedAt ?? 0) - (round.startedAt ?? 0) }
+		})
 	};
 }
 
@@ -72,6 +86,7 @@ export function finishedBracketRounds(tournament: TournamentState, bracketName: 
 	};
 
 	const bracketsStartedAt = tournament.phaseTimestamps?.bracketsStartedAt ?? null;
+	const tagOf = tagLookup(tournament);
 	// A redemption player arrives when the main set that sent them over is reported.
 	const arrivedAt = new Map<string, number>();
 	if (bracket.arrivals && tournament.brackets?.main) {
@@ -107,12 +122,22 @@ export function finishedBracketRounds(tournament: TournamentState, bracketName: 
 		if (played.length === 0) continue;
 		const starts = played.map(readyAt).filter((t): t is number => typeof t === 'number');
 		const ends = played.map((m) => m.reportedAt).filter((t): t is number => typeof t === 'number');
+		let slowest: RoundFinish['slowest'];
+		if (played.length > 1) {
+			for (const m of played) {
+				const from = readyAt(m);
+				if (typeof from !== 'number' || typeof m.reportedAt !== 'number' || m.isDQ) continue;
+				const ms = m.reportedAt - from;
+				if (!slowest || ms > slowest.ms) slowest = { players: `${tagOf(m.topPlayerId)} v ${tagOf(m.bottomPlayerId)}`, ms };
+			}
+		}
 		finishes.push({
 			key: `${bracketName}:${code}:${bracketsStartedAt ?? tournament.createdAt ?? 0}`,
 			label: `${bracketName === 'main' ? 'Main' : 'Redemption'} ${roundName(bracket, played[0])}`,
 			sets: played.length,
 			startedAt: starts.length ? Math.min(...starts) : null,
-			finishedAt: ends.length ? Math.max(...ends) : Date.now()
+			finishedAt: ends.length ? Math.max(...ends) : Date.now(),
+			...(slowest && { slowest })
 		});
 	}
 	return finishes.sort((x, y) => x.finishedAt - y.finishedAt);
@@ -154,6 +179,60 @@ export function formatRoundFinish(finish: RoundFinish, nightStartedAt?: number |
 	const parts = [`⏱️ **${finish.label}** done at ${formatVancouverTime(finish.finishedAt)}`];
 	if (finish.startedAt !== null && finish.finishedAt >= finish.startedAt) parts.push(`took ${formatDuration(finish.finishedAt - finish.startedAt)}`);
 	parts.push(`${finish.sets} set${finish.sets === 1 ? '' : 's'}`);
+	// "Took" covers the whole round, whose sets start at different times; this names the one set that held it up.
+	if (finish.slowest && finish.slowest.ms >= 60000) {
+		// When that set spans the whole round (always so in Swiss), its length is the "took" figure already.
+		const wholeRound = finish.startedAt !== null && finish.slowest.ms >= finish.finishedAt - finish.startedAt;
+		parts.push(wholeRound ? `last in: ${finish.slowest.players}` : `slowest: ${finish.slowest.players} (${formatDuration(finish.slowest.ms)})`);
+	}
 	if (nightStartedAt && finish.finishedAt >= nightStartedAt) parts.push(`${formatDuration(finish.finishedAt - nightStartedAt)} since the start`);
 	return parts.join(' · ');
+}
+
+/** A bracket set called to a station a while ago that still has no result. */
+export interface StaleSet { key: string; label: string; players: string; station?: number; minutes: number }
+
+/** How long after being called a set may go without a result before the TOs are nudged. */
+export const STALE_AFTER_MINUTES = 15;
+/** After this long a called set is taken as abandoned and no longer mentioned. */
+export const STALE_GIVE_UP_MINUTES = 180;
+/** The same for the sets that default to best of 5 (winners finals, losers finals, grand finals). */
+export const STALE_AFTER_MINUTES_FINALS = 25;
+
+/**
+ * Bracket sets that were called, have both players, and have had no result for too long.
+ * A late result is not only a slow set: it holds up whoever plays the winner or loser
+ * next, and on a split-start night it holds a seat in redemption.
+ */
+export function staleCalledSets(tournament: TournamentState, now: number): StaleSet[] {
+	if (tournament.phase !== 'brackets') return [];
+	const tagOf = tagLookup(tournament);
+	const stale: StaleSet[] = [];
+	for (const bracketName of ['main', 'redemption'] as const) {
+		const bracket = tournament.brackets?.[bracketName];
+		if (!bracket) continue;
+		for (const m of bracket.matches) {
+			if (m.winnerId || !m.topPlayerId || !m.bottomPlayerId || typeof m.calledAt !== 'number') continue;
+			const name = roundName(bracket, m);
+			const limit = /Final/.test(name) ? STALE_AFTER_MINUTES_FINALS : STALE_AFTER_MINUTES;
+			const minutes = Math.floor((now - m.calledAt) / 60000);
+			// Past a few hours it is a set nobody will play (a night left unfinished), not a late result.
+			if (minutes < limit || minutes > STALE_GIVE_UP_MINUTES) continue;
+			stale.push({
+				// Called again later is a new wait, so the call time is part of the key.
+				key: `${bracketName}:${m.id}:${m.calledAt}`,
+				label: `${bracketName === 'main' ? 'Main' : 'Redemption'} ${name}`,
+				players: `${tagOf(m.topPlayerId)} v ${tagOf(m.bottomPlayerId)}`,
+				station: m.station,
+				minutes
+			});
+		}
+	}
+	return stale.sort((a, b) => b.minutes - a.minutes);
+}
+
+/** The line Balrog posts for sets waiting on a result. */
+export function formatStaleSets(sets: StaleSet[]): string {
+	const lines = sets.map((s) => `• **${s.label}** · ${s.players}${s.station !== undefined ? ` · station ${s.station}` : ''} · called ${formatDuration(s.minutes * 60000)} ago`);
+	return `⏳ No result yet for ${sets.length === 1 ? 'this set' : 'these sets'}:\n${lines.join('\n')}`;
 }

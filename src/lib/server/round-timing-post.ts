@@ -7,8 +7,8 @@
  * failure is swallowed, and a slow Discord is given up on.
  */
 import { sendMessage } from '$lib/server/discord';
-import { getClaimed, claimOnce, unclaim } from '$lib/server/store';
-import { formatRoundFinish, type RoundFinish } from '$lib/round-timing';
+import { getClaimed, claimOnce, unclaim, getActiveTournament } from '$lib/server/store';
+import { formatRoundFinish, formatStaleSets, staleCalledSets, type RoundFinish } from '$lib/round-timing';
 import type { TournamentState } from '$lib/types/tournament';
 
 const TALK_TO_BALROG = '1317322917129879562';
@@ -40,5 +40,38 @@ export async function postRoundFinishes(tournament: TournamentState, find: () =>
 		}
 	} catch (e) {
 		console.error('[round-timing] could not post:', e);
+	}
+}
+
+/**
+ * Nudge the TOs about bracket sets that were called a while ago and still have no
+ * result. Called from the scheduled check that runs every few minutes, so a nudge
+ * arrives within five minutes of a set crossing the line. Each call to a station is
+ * nudged about once. Returns a short note for the scheduler log.
+ */
+export async function nudgeStaleSets(now = Date.now()): Promise<string | null> {
+	try {
+		const tournament = await getActiveTournament();
+		if (!tournament) return null;
+		const stale = staleCalledSets(tournament, now);
+		if (stale.length === 0) return null;
+		const setKey = `stale-sets:${tournament.slug}`;
+		const nudged = await getClaimed(setKey);
+		const fresh = [];
+		for (const s of stale) {
+			if (nudged.has(s.key)) continue;
+			if (await claimOnce(setKey, s.key, CLAIM_TTL_SECONDS)) fresh.push(s);
+		}
+		if (fresh.length === 0) return null;
+		const outcome = await Promise.race([
+			sendMessage(TALK_TO_BALROG, formatStaleSets(fresh)).then(() => 'sent' as const, () => 'refused' as const),
+			new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), DISCORD_PATIENCE_MS))
+		]);
+		// Refused: give the claims back so the next check says it. Slow: it may still land.
+		if (outcome === 'refused') for (const s of fresh) await unclaim(setKey, s.key).catch(() => {});
+		return outcome === 'sent' ? `nudged about ${fresh.length} set${fresh.length === 1 ? '' : 's'} with no result` : null;
+	} catch (e) {
+		console.error('[stale-sets] could not nudge:', e);
+		return null;
 	}
 }
