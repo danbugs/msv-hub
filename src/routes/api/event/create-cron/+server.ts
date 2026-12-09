@@ -29,6 +29,7 @@ import {
 	publishBracketSeeding,
 	publishEvents,
 	setRegistrationPublished,
+	setTournamentDiscoverable,
 	updateTournamentBasicDetails,
 	getTournamentRegistrationInfo,
 	registerTOForTournament
@@ -244,11 +245,24 @@ async function handleCreateEvent(request: Request, user?: { email: string }) {
 	// opening any more, so it stays shut until the Discord cron opens it at the configured
 	// registration time. One-off events keep the registration they were created with.
 	if (!overrides.name) {
-		await step('Close registration until it opens publicly', async () => {
+		const closed = await step('Close registration until it opens publicly', async () => {
 			const result = await setRegistrationPublished(tournamentId, false);
 			if (!result.ok) throw new Error(result.error ?? 'Failed');
 			return 'Registration closed';
 		});
+
+		// The weekly event is listed in StartGG's search from the day it is created. Nobody
+		// registers ahead of the public opening any more, so there is no reason to keep the
+		// page link-only. Only once registration is shut: a listed page with open
+		// registration would let people in a day early. One-off events are left as cloned
+		// (a clone does not inherit the listing).
+		if (closed) {
+			await step('Make the tournament discoverable', async () => {
+				const result = await setTournamentDiscoverable(tournamentId, true);
+				if (!result.ok) throw new Error(result.error ?? 'Failed');
+				return 'Listed in StartGG search';
+			});
+		}
 	}
 
 	// Step 7: Increment counter and save last created tournament

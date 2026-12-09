@@ -1124,6 +1124,27 @@ export async function publishHomepage(
 }
 
 /**
+ * List a tournament in StartGG's search and browse pages ("discoverable"), or take it
+ * out. A public homepage alone is reachable only by link. StartGG stores this as the
+ * tournament's `approved` field.
+ */
+export async function setTournamentDiscoverable(
+	tournamentId: number,
+	discoverable: boolean
+): Promise<{ ok: boolean; error?: string }> {
+	const data = await adminGql<{ updateBasicFieldsTournament: { approved: boolean | null } | null }>(
+		`mutation($tournamentId: ID!, $fields: UpdateBasicFieldsTournament!) {
+			updateBasicFieldsTournament(tournamentId: $tournamentId, fields: $fields) { id approved }
+		}`,
+		{ tournamentId, fields: { approved: discoverable }, validationKey: 'updateTournament' }
+	);
+	if (data?.updateBasicFieldsTournament?.approved !== discoverable) {
+		return { ok: false, error: 'StartGG did not change the discoverable setting' };
+	}
+	return { ok: true };
+}
+
+/**
  * Make bracket and seeding public for all events in a tournament.
  * featureId 5 = bracket/seeding visibility.
  */
