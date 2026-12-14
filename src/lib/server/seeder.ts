@@ -12,6 +12,8 @@ import {
 	extractGamerTag
 } from './startgg';
 import { getLeagueSeason, getRankings, getLeagueConfig, getMergeMap } from './league-store';
+import { getActiveTournament, getSeatedRecord, saveSeatedRecord } from './store';
+import { reseatWithSubs, isForTournament, type SeatedPlayer } from '$lib/partial-seeding';
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -52,6 +54,8 @@ export interface Entrant {
 	jitteredElo: number;
 	seedNum: number;
 	isNewcomer: boolean;
+	/** Reseeding after subs: joined after the seating was done. */
+	isNew?: boolean;
 }
 
 export interface SeederResult {
@@ -62,6 +66,9 @@ export interface SeederResult {
 	avoidPairs: string[];
 	targetSlug: string;
 	logs: string[];
+	/** Reseeding after subs: people who were seated and are no longer registered. */
+	dropped?: SeatedPlayer[];
+	partial?: boolean;
 }
 
 export interface SeederInput {
@@ -75,6 +82,8 @@ export interface SeederInput {
 	seed?: number;
 	apply: boolean;
 	leagueSeasonId?: number;
+	/** Keep the seating already done and place only the players who joined since. */
+	partial?: boolean;
 }
 
 // ── Logging helper ──────────────────────────────────────────────────────
@@ -525,6 +534,31 @@ export async function applySeeding(
 			log(result ? `  Applied ${seedMapping.length} seeds` : `  ERROR: Mutation failed for ${phase.name}`);
 		}
 	}
+
+	// What reseeding after subs will treat as already seated.
+	await saveSeatedRecord(
+		targetSlug,
+		[...entrants].sort((a, b) => a.seedNum - b.seedNum).map((e) => ({ playerId: e.playerId, gamerTag: e.gamerTag }))
+	).catch((e) => log(`  Could not record the seating: ${e instanceof Error ? e.message : e}`));
+}
+
+/**
+ * The seating already done for this tournament, in seed order. The hub's own tournament
+ * comes first because it is the seating in use; the record kept when seeding was applied
+ * covers a tournament that has been deleted since.
+ */
+async function loadSeated(targetSlug: string, log: (msg: string) => void): Promise<SeatedPlayer[] | null> {
+	const active = await getActiveTournament().catch(() => null);
+	if (active && isForTournament(active, targetSlug) && active.entrants.length) {
+		log(`Seating already done: the hub's tournament (${active.entrants.length} players).`);
+		return [...active.entrants].sort((a, b) => a.initialSeed - b.initialSeed).map((e) => ({ gamerTag: e.gamerTag }));
+	}
+	const record = await getSeatedRecord(targetSlug).catch(() => null);
+	if (record?.length) {
+		log(`Seating already done: the last seeding applied to StartGG (${record.length} players).`);
+		return record;
+	}
+	return null;
 }
 
 // ── Main seeder function ────────────────────────────────────────────────
@@ -625,13 +659,32 @@ export async function runSeeder(input: SeederInput, onLog?: LogCallback, signal?
 		log(`${entrants.length - newcomers} with MSV Elo, ${newcomers} newcomers estimated.`);
 	}
 
-	// Step 4: Jitter
-	log(`Step 4: Applying jitter (max +/- ${input.jitter.toFixed(1)})...`);
-	applyJitter(entrants, input.jitter, input.seed);
+	let dropped: SeatedPlayer[] | undefined;
+	if (input.partial) {
+		// Steps 4-5 for subs: keep who was seated, place who joined since.
+		log('Step 4: Keeping the seating already done...');
+		const seated = await loadSeated(targetSlug, log);
+		if (!seated) throw new Error('No seating found for this event to keep. Use Generate Seeding instead.');
+		const reseated = reseatWithSubs(entrants, seated);
+		entrants.splice(0, entrants.length, ...reseated.order);
+		for (let i = 0; i < entrants.length; i++) {
+			entrants[i].seedNum = i + 1;
+			entrants[i].jitteredElo = entrants[i].elo;
+		}
+		dropped = reseated.dropped;
+		log('Step 5: Placing new players by rating...');
+		for (const e of entrants.filter((x) => x.isNew)) log(`  + ${e.gamerTag} at seed ${e.seedNum}`);
+		for (const d of dropped) log(`  - ${d.gamerTag} (no longer registered)`);
+		if (!reseated.added.length && !dropped.length) log('  Nobody joined or left since the seating was done.');
+	} else {
+		// Step 4: Jitter
+		log(`Step 4: Applying jitter (max +/- ${input.jitter.toFixed(1)})...`);
+		applyJitter(entrants, input.jitter, input.seed);
 
-	// Step 5: Compute seed order
-	log('Step 5: Computing seed order...');
-	computeSeedOrder(entrants);
+		// Step 5: Compute seed order
+		log('Step 5: Computing seed order...');
+		computeSeedOrder(entrants);
+	}
 
 	// Step 6: Matchup avoidance
 	let toAvoid = new Set<string>();
@@ -649,7 +702,12 @@ export async function runSeeder(input: SeederInput, onLog?: LogCallback, signal?
 	}
 
 	if (toAvoid.size > 0) {
+		const before = entrants.map((e) => e.playerId);
 		avoidMatchups(entrants, toAvoid);
+		if (input.partial) {
+			const moved = entrants.filter((e, i) => before[i] !== e.playerId).map((e) => e.gamerTag);
+			if (moved.length) log(`  Moved to avoid a rematch from last week: ${moved.join(', ')}`);
+		}
 	}
 
 	// Step 7: Predict pairings
@@ -670,5 +728,5 @@ export async function runSeeder(input: SeederInput, onLog?: LogCallback, signal?
 		log('Dry run complete. Use Apply to push seeding to StartGG.');
 	}
 
-	return { entrants, pairings, unresolvedCollisions, avoidPairs: [...toAvoid], targetSlug, logs };
+	return { entrants, pairings, unresolvedCollisions, avoidPairs: [...toAvoid], targetSlug, logs, ...(input.partial && { partial: true, dropped }) };
 }

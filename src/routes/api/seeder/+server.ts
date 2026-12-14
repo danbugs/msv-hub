@@ -25,7 +25,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		jitter: body.jitter !== undefined ? Number(body.jitter) : 5.0,
 		seed: body.seed !== undefined && body.seed !== '' ? Number(body.seed) : undefined,
 		apply: body.apply === true,
-		leagueSeasonId: body.leagueSeasonId !== undefined && body.leagueSeasonId !== '' ? Number(body.leagueSeasonId) : undefined
+		leagueSeasonId: body.leagueSeasonId !== undefined && body.leagueSeasonId !== '' ? Number(body.leagueSeasonId) : undefined,
+		partial: body.partial === true
 	};
 
 	if (!input.targetNumber) {
@@ -58,7 +59,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					unresolvedCollisions: result.unresolvedCollisions.map(([a, b]) => ({ top: a, bottom: b })),
 					avoidPairs: result.avoidPairs,
 					targetSlug: result.targetSlug,
-					logs: result.logs
+					logs: result.logs,
+					partial: result.partial ?? false,
+					dropped: result.dropped ?? []
 				});
 			} catch (err) {
 				if (err instanceof DOMException && err.name === 'AbortError') return;

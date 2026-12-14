@@ -463,6 +463,28 @@ export async function restoreAttendance(eventId: number, entrantTags: string[]):
 }
 
 // ---------------------------------------------------------------------------
+// The last seating applied to a StartGG tournament, in seed order. Reseeding after subs
+// reads it to tell who was already seated from who joined since. StartGG's own seed
+// order is no record of it: the initial sync rearranges round 1 seeds on StartGG.
+// ---------------------------------------------------------------------------
+
+const SEATED_PREFIX = 'seeding:seated:';
+const SEATED_TTL = 60 * 60 * 24 * 14;
+
+export async function saveSeatedRecord(
+	tournamentSlug: string,
+	players: { playerId?: number; gamerTag: string }[]
+): Promise<void> {
+	await getRedis().set(`${SEATED_PREFIX}${tournamentSlug}`, JSON.stringify(players), { ex: SEATED_TTL });
+}
+
+export async function getSeatedRecord(tournamentSlug: string): Promise<{ playerId?: number; gamerTag: string }[] | null> {
+	const data = await getRedis().get<string | { playerId?: number; gamerTag: string }[]>(`${SEATED_PREFIX}${tournamentSlug}`);
+	if (!data) return null;
+	return typeof data === 'string' ? JSON.parse(data) : data;
+}
+
+// ---------------------------------------------------------------------------
 // Event creation config (automated Tuesday cron)
 // ---------------------------------------------------------------------------
 

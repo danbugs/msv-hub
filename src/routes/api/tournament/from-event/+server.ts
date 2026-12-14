@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import { saveTournament, restoreAttendance } from '$lib/server/store';
+import { saveTournament, restoreAttendance, saveSeatedRecord } from '$lib/server/store';
 import { calculateRecommendedRounds, generateBracket, assignBracketStations } from '$lib/server/swiss';
 import {
 	gql,
@@ -166,6 +166,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 	if (!seeds.length) {
 		return Response.json({ error: 'No seeds found in first phase' }, { status: 404 });
+	}
+
+	// What reseeding after subs will treat as already seated.
+	const startggTournamentSlug = resolvedSlug.match(/tournament\/([^/]+)/)?.[1];
+	if (startggTournamentSlug) {
+		await saveSeatedRecord(
+			startggTournamentSlug,
+			[...seeds].sort((a, b) => a.seedNum - b.seedNum).map((s) => ({ playerId: s.playerId, gamerTag: s.gamerTag }))
+		).catch(() => {});
 	}
 
 	const tourneySlug = resolvedSlug.replace(/\//g, '-');
