@@ -5,6 +5,7 @@ import { exportAttendees } from '$lib/server/startgg-admin';
 import { gql } from '$lib/server/startgg';
 import type { AttendeeStatus } from '$lib/types/tournament';
 import { withDiscordIds } from '$lib/server/attendance-discord';
+import { sameTag } from '$lib/partial-seeding';
 
 /** GET — fetch attendance data (from cache or StartGG) */
 export const GET: RequestHandler = async ({ locals }) => {
@@ -74,10 +75,17 @@ export const POST: RequestHandler = async ({ locals }) => {
 	}
 
 	// Merge with existing attendance state so TO-set flags survive a refresh
-	const existing = new Map((await getAttendance(tournament)).map((a) => [a.gamerTag.toLowerCase(), a]));
+	const previous = await getAttendance(tournament);
+	const existing = new Map(previous.map((a) => [a.gamerTag.toLowerCase(), a]));
+	// A sub added when reseeding is listed under their plain tag; the export may add a
+	// sponsor prefix ("TEAM | Sub"), and their present mark has to carry over. Only rows
+	// that no exported tag claims as its own are offered, so one person's marks never
+	// go to another.
+	const claimed = new Set(attendees.map((a) => a.gamerTag.toLowerCase()));
+	const unclaimed = previous.filter((p) => !claimed.has(p.gamerTag.toLowerCase()));
 
 	const newAttendance: AttendeeStatus[] = attendees.map((a) => {
-		const prev = existing.get(a.gamerTag.toLowerCase());
+		const prev = existing.get(a.gamerTag.toLowerCase()) ?? unclaimed.find((p) => sameTag(a.gamerTag, p.gamerTag));
 		return {
 			gamerTag: a.gamerTag,
 			pledgedSetup: a.bringingSetup.toLowerCase() === 'yes',
