@@ -78,7 +78,7 @@
 						...result,
 						entrants: data.fixedEntrants.map((e: { seedNum: number; gamerTag: string; playerId?: number }) => {
 							const orig = result!.entrants.find(r => r.gamerTag === e.gamerTag);
-							return { ...e, elo: orig?.elo ?? 0, jitteredElo: orig?.jitteredElo ?? 0, isNewcomer: orig?.isNewcomer ?? false };
+							return { ...e, elo: orig?.elo ?? 0, jitteredElo: orig?.jitteredElo ?? 0, isNewcomer: orig?.isNewcomer ?? false, isNew: orig?.isNew };
 						})
 					};
 				}
@@ -113,12 +113,15 @@
 
 	let abortController: AbortController | null = null;
 	let result = $state<{
-		entrants: { seedNum: number; gamerTag: string; elo: number; jitteredElo: number; isNewcomer: boolean; playerId?: number }[];
+		entrants: { seedNum: number; gamerTag: string; elo: number; jitteredElo: number; isNewcomer: boolean; playerId?: number; isNew?: boolean }[];
 		pairings: { top: { seedNum: number; gamerTag: string; playerId?: number }; bottom: { seedNum: number; gamerTag: string; playerId?: number } }[];
 		unresolvedCollisions: { top: { gamerTag: string }; bottom: { gamerTag: string } }[];
 		avoidPairs: string[];
 		targetSlug: string;
 		logs: string[];
+		/** Reseeded for subs: the seating already done was kept. */
+		partial?: boolean;
+		dropped?: { gamerTag: string }[];
 	} | null>(null);
 
 	onMount(async () => {
@@ -156,7 +159,7 @@
 	function cancelSeeder() { abortController?.abort(); abortController = null; loading = false; }
 	onDestroy(() => { abortController?.abort(); handleDocTouchEnd(); });
 
-	async function runSeeder() {
+	async function runSeeder(partial = false) {
 		loading = true; error = ''; result = null; liveLogs = [];
 		// Auto-set seasonStart if not manually set
 		if (!seasonStart && targetNumber) {
@@ -175,7 +178,8 @@
 					microEnd: microEnd || undefined, macros: macros || undefined,
 					avoidEvents: avoidEvents || undefined, jitter: jitter || 5,
 					seed: seed || undefined, apply: false,
-					leagueSeasonId: leagueSeasonId || undefined
+					leagueSeasonId: leagueSeasonId || undefined,
+					partial
 				}),
 				signal
 			});
@@ -553,6 +557,23 @@
 		if (!result) return;
 		if (tournamentMode !== 'gauntlet' && swissRounds !== '' && (Number(swissRounds) < 1 || Number(swissRounds) > 5)) { error = 'Swiss rounds must be between 1 and 5'; return; }
 		startingSwiss = true; error = '';
+		const reseatBody = { targetSlug: result.targetSlug, entrants: result.entrants.map((e) => ({ gamerTag: e.gamerTag, seedNum: e.seedNum })) };
+
+		// Subs: ask the hub first whether it can take the new seating, so a refusal (round 1
+		// already started) stops here instead of after StartGG has been reseeded.
+		if (result.partial) {
+			const checkRes = await fetch('/api/tournament/reseat', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ ...reseatBody, check: true })
+			}).catch(() => null);
+			if (!checkRes?.ok) {
+				const data = checkRes ? await checkRes.json().catch(() => ({})) : { error: 'Network error: could not reach the hub' };
+				error = data.error ?? 'Could not update the tournament';
+				startingSwiss = false;
+				return;
+			}
+		}
 
 		// Step 1: Apply seeding to StartGG
 		const applyRes = await fetch('/api/seeder/apply', {
@@ -565,6 +586,24 @@
 			error = `Failed to apply seeding: ${data.error ?? 'Unknown error'}`;
 			startingSwiss = false;
 			return;
+		}
+
+		// Subs reseeded before round 1: update the hub's tournament (and its attendance)
+		// rather than replacing it. With no tournament for this event yet, create one below.
+		if (result.partial) {
+			const reseatRes = await fetch('/api/tournament/reseat', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(reseatBody)
+			});
+			const reseat = await reseatRes.json().catch(() => ({}));
+			if (!reseatRes.ok) { error = reseat.error ?? 'Could not update the tournament'; startingSwiss = false; return; }
+			if (reseat.updated) {
+				const ok = await runInitialSync(result.targetSlug);
+				startingSwiss = false;
+				if (ok) goto('/dashboard/tournament/swiss');
+				return;
+			}
 		}
 
 		// Step 2: Create the tournament
@@ -661,8 +700,16 @@
 							class="rounded-lg bg-primary px-6 py-2 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
 							Generate Seeding
 						</button>
+						<button type="button" onclick={() => runSeeder(true)} disabled={!targetNumber}
+							title="Keeps the seating already done, takes out who left and places who joined since by rating"
+							class="rounded-lg bg-secondary px-4 py-2 font-medium text-secondary-foreground hover:bg-secondary/80 disabled:opacity-50">
+							Reseed Subs Only
+						</button>
 					{/if}
 				</div>
+				<p class="text-xs text-muted-foreground">
+					Already seeded and someone got subbed in? <strong class="text-foreground">Reseed Subs Only</strong> keeps everyone's order, removes who left and places the subs by rating.
+				</p>
 			</form>
 
 			{#if loading && liveLogs.length > 0}
@@ -695,6 +742,15 @@
 		<div class="pb-6 pt-1 min-w-0 flex-1">
 			<p class="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Review & Reorder</p>
 			<p class="mb-3 text-xs text-muted-foreground">Drag rows to reorder seeds. Rematches from last week are highlighted in red.</p>
+			{#if result.partial}
+				{@const subs = result.entrants.filter((e) => e.isNew)}
+				<div class="mb-3 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+					Kept the seating already done.
+					{#if subs.length}Placed {subs.length} new: <span class="text-foreground">{subs.map((e) => `${e.gamerTag} (${e.seedNum})`).join(', ')}</span>.{/if}
+					{#if result.dropped?.length}Removed: <span class="text-foreground">{result.dropped.map((d) => d.gamerTag).join(', ')}</span>.{/if}
+					{#if !subs.length && !result.dropped?.length}Nobody joined or left since.{/if}
+				</div>
+			{/if}
 
 			<div class="grid gap-6 lg:grid-cols-2">
 				<!-- Seeding table with drag -->
@@ -727,6 +783,7 @@
 										<td class="px-2 py-1.5 text-foreground truncate max-w-[10rem]">
 											{e.gamerTag}
 											{#if e.isNewcomer}<span class="ml-1 text-xs text-warning">*</span>{/if}
+											{#if e.isNew}<span class="ml-1 rounded bg-primary/15 px-1 text-[10px] font-semibold uppercase text-primary">new</span>{/if}
 										</td>
 										<td class="px-2 py-1.5 text-right font-mono text-muted-foreground">{e.elo.toFixed(0)}</td>
 									</tr>
@@ -910,7 +967,7 @@
 				{/if}
 				<button onclick={startSwiss} disabled={startingSwiss || !numStations}
 					class="rounded-lg bg-primary px-5 py-2 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-					{startingSwiss ? (syncStatus || 'Creating...') : tournamentMode === 'default' ? 'Apply & Start Swiss →' : `Apply & Start ${modeLabel(tournamentMode)} →`}
+					{startingSwiss ? (syncStatus || 'Creating...') : result.partial ? 'Apply & Update Tournament →' : tournamentMode === 'default' ? 'Apply & Start Swiss →' : `Apply & Start ${modeLabel(tournamentMode)} →`}
 				</button>
 			</div>
 		</div>
