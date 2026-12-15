@@ -2,7 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import type { TournamentMode } from '$lib/types/tournament';
-	import { isAllToMainMode, isShortSwissMode, modeLabel } from '$lib/modes';
+	import { isShortSwissMode, modeLabel } from '$lib/modes';
 
 	// ── Config ──
 	let mode = $state<'micro' | 'macro'>('micro');
@@ -330,7 +330,9 @@
 	function computePairings(entrants: NonNullable<typeof result>['entrants']) {
 		const n = entrants.length;
 		const pairings = [];
-		const useBracketPairing = isAllToMainMode(tournamentMode);
+		// Only Macro (gauntlet) opens straight into a bracket. Every other mode opens with a
+		// Swiss round, which pairs seed i with seed i + half (#160 showed bracket pairs here).
+		const useBracketPairing = tournamentMode === 'gauntlet';
 
 		if (useBracketPairing) {
 			// DE bracket pairing: seed 1 vs N, seed 2 vs N-1, etc.
@@ -796,7 +798,7 @@
 
 				<!-- R1 Pairings -->
 				<div>
-					<h3 class="text-sm font-medium text-foreground mb-2">{isAllToMainMode(tournamentMode) ? 'R1 Bracket Matchups' : 'R1 Pairings'}</h3>
+					<h3 class="text-sm font-medium text-foreground mb-2">{tournamentMode === 'gauntlet' ? 'R1 Bracket Matchups' : 'Swiss R1 Pairings'}</h3>
 					<div class="space-y-1 max-h-[28rem] overflow-y-auto">
 						{#each displayPairings as { top, bottom }}
 							{@const r1Collision = findCollision(top.gamerTag, bottom.gamerTag)}
@@ -1091,7 +1093,7 @@
 						</div>
 
 						<div>
-							<h3 class="text-sm font-medium text-foreground mb-2">{isAllToMainMode(tournamentMode) ? 'R1 Bracket Matchups' : 'R1 Pairings'}</h3>
+							<h3 class="text-sm font-medium text-foreground mb-2">{tournamentMode === 'gauntlet' ? 'R1 Bracket Matchups' : 'Swiss R1 Pairings'}</h3>
 							<div class="space-y-1 max-h-[28rem] overflow-y-auto">
 								{#each quickPairings as { top, bottom }}
 									{@const qCollision = findCollision(top.gamerTag, bottom.gamerTag)}
