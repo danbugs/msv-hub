@@ -14,6 +14,10 @@ import {
 import { getLeagueSeason, getRankings, getLeagueConfig, getMergeMap } from './league-store';
 import { getActiveTournament, getSeatedRecord, saveSeatedRecord } from './store';
 import { reseatWithSubs, isForTournament, type SeatedPlayer } from '$lib/partial-seeding';
+import { avoidR1Rematches, type RematchCost } from '$lib/r1-avoid';
+
+/** How many past events round 1 tries not to repeat. */
+const AVOID_LOOKBACK = 4;
 
 // ── Constants ───────────────────────────────────────────────────────────
 
@@ -422,53 +426,11 @@ function pairKey(a: number, b: number): string {
 	return a < b ? `${a}:${b}` : `${b}:${a}`;
 }
 
-function avoidMatchups(entrants: Entrant[], toAvoid: Set<string>): void {
-	const n = entrants.length;
-	const half = n % 2 === 1 ? (n + 1) / 2 : n / 2;
-	const pairCount = n % 2 === 1 ? half - 1 : half;
-
-	for (let i = 0; i < pairCount; i++) {
-		const topPid = entrants[i].playerId;
-		const botIdx = i + half;
-		const botPid = entrants[botIdx].playerId;
-
-		if (!toAvoid.has(pairKey(topPid, botPid))) continue;
-
-		let resolved = false;
-
-		if (botIdx + 1 < n) {
-			const candPid = entrants[botIdx + 1].playerId;
-			const otherTopIdx = botIdx + 1 - half;
-			if (otherTopIdx < half) {
-				const displacedPair = pairKey(entrants[otherTopIdx].playerId, botPid);
-				if (!toAvoid.has(pairKey(topPid, candPid)) && !toAvoid.has(displacedPair)) {
-					[entrants[botIdx], entrants[botIdx + 1]] = [entrants[botIdx + 1], entrants[botIdx]];
-					resolved = true;
-				}
-			} else if (!toAvoid.has(pairKey(topPid, candPid))) {
-				[entrants[botIdx], entrants[botIdx + 1]] = [entrants[botIdx + 1], entrants[botIdx]];
-				resolved = true;
-			}
-		}
-
-		if (!resolved && botIdx - 1 >= half) {
-			const candPid = entrants[botIdx - 1].playerId;
-			const otherTopIdx = botIdx - 1 - half;
-			if (otherTopIdx < half) {
-				const displacedPair = pairKey(entrants[otherTopIdx].playerId, botPid);
-				if (!toAvoid.has(pairKey(topPid, candPid)) && !toAvoid.has(displacedPair)) {
-					[entrants[botIdx], entrants[botIdx - 1]] = [entrants[botIdx - 1], entrants[botIdx]];
-					resolved = true;
-				}
-			}
-		}
-
-		if (!resolved) {
-			console.warn(`Could not avoid R1 collision: ${entrants[i].gamerTag} vs ${entrants[botIdx].gamerTag}`);
-		}
-	}
-
-	for (let i = 0; i < entrants.length; i++) {
+/** Reorder `entrants` in place so round 1 repeats as few recent matchups as it can. */
+function avoidMatchups(entrants: Entrant[], cost: RematchCost): void {
+	const order = avoidR1Rematches(entrants, cost);
+	for (let i = 0; i < order.length; i++) {
+		entrants[i] = order[i];
 		entrants[i].seedNum = i + 1;
 	}
 }
@@ -660,6 +622,9 @@ export async function runSeeder(input: SeederInput, onLog?: LogCallback, signal?
 	}
 
 	let dropped: SeatedPlayer[] | undefined;
+	// A subs re-seed with nobody in or out keeps the seating exactly: the seating already
+	// had its rematch avoidance, and running it again on that order would move people again.
+	let seatingUnchanged = false;
 	if (input.partial) {
 		// Steps 4-5 for subs: keep who was seated, place who joined since.
 		log('Step 4: Keeping the seating already done...');
@@ -675,7 +640,8 @@ export async function runSeeder(input: SeederInput, onLog?: LogCallback, signal?
 		log('Step 5: Placing new players by rating...');
 		for (const e of entrants.filter((x) => x.isNew)) log(`  + ${e.gamerTag} at seed ${e.seedNum}`);
 		for (const d of dropped) log(`  - ${d.gamerTag} (no longer registered)`);
-		if (!reseated.added.length && !dropped.length) log('  Nobody joined or left since the seating was done.');
+		seatingUnchanged = !reseated.added.length && !dropped.length;
+		if (seatingUnchanged) log('  Nobody joined or left since the seating was done.');
 	} else {
 		// Step 4: Jitter
 		log(`Step 4: Applying jitter (max +/- ${input.jitter.toFixed(1)})...`);
@@ -688,26 +654,40 @@ export async function runSeeder(input: SeederInput, onLog?: LogCallback, signal?
 
 	// Step 6: Matchup avoidance
 	let toAvoid = new Set<string>();
+	const cost: RematchCost = new Map();
 	if (isMicro && microEnd >= input.seasonStart) {
-		const prevSlug = `microspacing-vancouver-${input.targetNumber - 1}`;
-		log(`Step 6: Fetching R1 pairings from ${prevSlug} for avoidance...`);
-		toAvoid = await fetchPreviousMatchups(prevSlug, signal);
-		log(`Found ${toAvoid.size} R1 pairings to avoid.`);
+		// Several events back, not one: a pair whose players skip alternate weeks never
+		// shows up in "last week" and kept meeting in round 1 (#154 → #160).
+		log(`Step 6: Fetching Swiss pairings from the last ${AVOID_LOOKBACK} events for avoidance...`);
+		for (let back = 1; back <= AVOID_LOOKBACK; back++) {
+			const prevSlug = `microspacing-vancouver-${input.targetNumber - back}`;
+			let pairs = new Set<string>();
+			try {
+				pairs = await fetchPreviousMatchups(prevSlug, signal);
+			} catch (e) {
+				if (signal?.aborted) throw e;
+				// One event StartGG would not give us only weakens the avoidance; say so, carry on.
+				log(`  Could not read ${prevSlug} (${e instanceof Error ? e.message : String(e)}); avoiding the others only.`);
+			}
+			// Last week weighs the most, so it is the last pair to be given up when not all can be avoided.
+			for (const k of pairs) cost.set(k, (cost.get(k) ?? 0) + (AVOID_LOOKBACK + 1 - back));
+		}
+		toAvoid = new Set(cost.keys());
+		log(`Found ${toAvoid.size} recent pairings to avoid.`);
 	} else if (!isMicro && input.avoidEvents?.length) {
 		log(`Step 6: Fetching pairings from ${input.avoidEvents.length} event(s) for avoidance...`);
 		toAvoid = await fetchAvoidanceFromEventSlugs(input.avoidEvents, signal);
+		for (const k of toAvoid) cost.set(k, 1);
 		log(`Found ${toAvoid.size} pairings to avoid.`);
 	} else {
 		log('Step 6: No matchup avoidance configured.');
 	}
 
-	if (toAvoid.size > 0) {
+	if (toAvoid.size > 0 && !seatingUnchanged) {
 		const before = entrants.map((e) => e.playerId);
-		avoidMatchups(entrants, toAvoid);
-		if (input.partial) {
-			const moved = entrants.filter((e, i) => before[i] !== e.playerId).map((e) => e.gamerTag);
-			if (moved.length) log(`  Moved to avoid a rematch from last week: ${moved.join(', ')}`);
-		}
+		avoidMatchups(entrants, cost);
+		const moved = entrants.filter((e, i) => before[i] !== e.playerId).map((e) => e.gamerTag);
+		if (moved.length) log(`  Moved to avoid a recent rematch: ${moved.join(', ')}`);
 	}
 
 	// Step 7: Predict pairings
