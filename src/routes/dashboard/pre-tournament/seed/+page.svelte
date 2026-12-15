@@ -46,7 +46,7 @@
 		const res = await fetch('/api/tournament/bracket-collisions', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ entrants })
+			body: JSON.stringify({ entrants, mode: tournamentMode })
 		});
 		if (res.ok) {
 			const data = await res.json();
@@ -61,7 +61,7 @@
 		const res = await fetch('/api/tournament/bracket-collisions', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ entrants, fix: true })
+			body: JSON.stringify({ entrants, fix: true, mode: tournamentMode })
 		});
 		if (res.ok) {
 			const data = await res.json();
@@ -838,7 +838,7 @@
 				<div class="mt-4 rounded-lg border border-violet-700/40 bg-violet-950/20 p-4">
 					<div class="flex items-center justify-between mb-3">
 						<p class="text-sm font-medium text-violet-400">
-							{fixAttempted ? 'Remaining' : 'Predicted'} bracket rematches ({bracketCollisions.length})
+							{fixAttempted ? 'Remaining' : 'Predicted'} {tournamentMode === 'gauntlet' ? 'bracket' : 'Swiss round 1'} rematches ({bracketCollisions.length})
 						</p>
 						<div class="flex items-center gap-1.5">
 							<button onclick={() => fetchBracketCollisions(result!.entrants)} disabled={loadingCollisions}
@@ -1126,7 +1126,7 @@
 						<div class="mt-4 rounded-lg border border-violet-700/40 bg-violet-950/20 p-4">
 							<div class="flex items-center justify-between mb-3">
 								<p class="text-sm font-medium text-violet-400">
-									{fixAttempted ? 'Remaining' : 'Predicted'} bracket rematches ({bracketCollisions.length})
+									{fixAttempted ? 'Remaining' : 'Predicted'} {tournamentMode === 'gauntlet' ? 'bracket' : 'Swiss round 1'} rematches ({bracketCollisions.length})
 								</p>
 								<div class="flex items-center gap-1.5">
 									<button onclick={() => fetchBracketCollisions(quickPreview!)} disabled={loadingCollisions}

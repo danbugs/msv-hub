@@ -59,8 +59,32 @@ export interface PredictedMatchup {
 	playerId1?: number;
 	playerId2?: number;
 	round: string;
-	bracket: 'winners' | 'losers';
+	bracket: 'winners' | 'losers' | 'swiss';
 }
+
+/**
+ * Swiss round 1, the way the hub pairs it: seed i plays seed i + half (an odd field
+ * gives the middle seed the bye). Every mode but Macro opens with this round.
+ */
+export function predictSwissR1Matchups(
+	entrants: { seedNum: number; gamerTag: string; playerId?: number }[]
+): PredictedMatchup[] {
+	const sorted = [...entrants].sort((a, b) => a.seedNum - b.seedNum);
+	const n = sorted.length;
+	const half = Math.ceil(n / 2);
+	const pairs = n % 2 === 1 ? half - 1 : half;
+	const out: PredictedMatchup[] = [];
+	for (let i = 0; i < pairs; i++) {
+		const a = sorted[i], b = sorted[i + half];
+		out.push({
+			seed1: a.seedNum, seed2: b.seedNum, tag1: a.gamerTag, tag2: b.gamerTag,
+			playerId1: a.playerId, playerId2: b.playerId, round: `Swiss R1 M${i + 1}`, bracket: 'swiss'
+		});
+	}
+	return out;
+}
+
+export type MatchupPredictor = typeof predictBracketMatchups;
 
 export function predictBracketMatchups(
 	entrants: { seedNum: number; gamerTag: string; playerId?: number }[]
@@ -238,7 +262,8 @@ export interface SwapInfo {
 
 export function resolveCollisions(
 	entrants: { seedNum: number; gamerTag: string; playerId?: number }[],
-	recentMatches: Map<string, HistoricalMatch>
+	recentMatches: Map<string, HistoricalMatch>,
+	predict: MatchupPredictor = predictBracketMatchups
 ): { fixed: { seedNum: number; gamerTag: string; playerId?: number }[]; swaps: SwapInfo[] } {
 	const fixed = entrants.map(e => ({ ...e }));
 	const swaps: SwapInfo[] = [];
@@ -259,7 +284,7 @@ export function resolveCollisions(
 
 	for (let attempt = 0; attempt < 30; attempt++) {
 		fixed.forEach((e, i) => e.seedNum = i + 1);
-		const matchups = predictBracketMatchups(fixed);
+		const matchups = predict(fixed);
 		const collisions = matchups.filter(m =>
 			m.playerId1 && m.playerId2 && recentMatches.has(pairKey(m.playerId1, m.playerId2))
 		);
@@ -298,7 +323,7 @@ export function resolveCollisions(
 
 					[fixed[swapFrom], fixed[to]] = [fixed[to], fixed[swapFrom]];
 					fixed.forEach((e, i) => e.seedNum = i + 1);
-					const newCols = predictBracketMatchups(fixed).filter(m =>
+					const newCols = predict(fixed).filter(m =>
 						m.playerId1 && m.playerId2 && recentMatches.has(pairKey(m.playerId1, m.playerId2))
 					);
 					const s = weightedScore(newCols);
