@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import type { TournamentState, SwissRound, Entrant, SwissMatch } from '$lib/types/tournament';
 	import { pollTournament } from '$lib/client/tournament-poll';
 	import { isShortSwissMode } from '$lib/modes';
+	import UndoBar from '$lib/components/UndoBar.svelte';
 
 	let tournament = $state<TournamentState | null>(null);
 	let loading = $state(false);
@@ -280,6 +282,7 @@
 <main class="mx-auto max-w-5xl px-4 py-8">
 	<a href="/dashboard" class="text-sm text-primary hover:text-primary/80">&larr; Dashboard</a>
 	<h1 class="mt-4 text-2xl font-bold text-foreground">Run Swiss</h1>
+	{#if tournament}<UndoBar version={tournament.updatedAt} onRestored={async () => { await loadTournament(); if (tournament?.phase === 'brackets') goto('/dashboard/tournament/brackets'); }} />{/if}
 
 	{#if error}
 		<div class="mt-4 flex items-start gap-2 rounded-lg border border-destructive-border bg-destructive-muted px-4 py-3 text-sm text-destructive">

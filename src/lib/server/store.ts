@@ -347,6 +347,14 @@ export async function listSnapshots(slug: string): Promise<SnapshotMeta[]> {
 	return (await readSnapshots(slug)).map((s) => s.meta);
 }
 
+/** Only the newest snapshot's details: cheap enough to ask after every result. */
+export async function latestSnapshotMeta(slug: string): Promise<SnapshotMeta | null> {
+	const raw = await getRedis().lrange<SnapshotEntry | string>(`${SNAPSHOT_PREFIX}${slug}`, 0, 0);
+	const first = raw[0];
+	if (!first) return null;
+	return (typeof first === 'string' ? JSON.parse(first) : first).meta;
+}
+
 export async function getSnapshot(slug: string, ts: number): Promise<TournamentState | null> {
 	return (await readSnapshots(slug)).find((s) => s.meta.ts === ts)?.state ?? null;
 }
@@ -652,6 +660,9 @@ export async function releaseLock(key: string): Promise<void> {
 export async function holdLock(key: string, ttlSec: number): Promise<void> {
 	await getRedis().set(key, '1', { ex: ttlSec });
 }
+
+/** Held while a StartGG sync runs; that sync saves the whole tournament when it ends. */
+export const STARTGG_SYNC_LOCK = 'lock:startgg-sync';
 
 export async function isLocked(key: string): Promise<boolean> {
 	return (await getRedis().exists(key)) === 1;

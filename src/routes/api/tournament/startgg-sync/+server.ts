@@ -11,7 +11,7 @@
 
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
-import { getActiveTournament, saveTournament, acquireLock, releaseLock, isLocked, setSyncProgress, getSyncProgress } from '$lib/server/store';
+import { getActiveTournament, saveTournament, acquireLock, releaseLock, isLocked, setSyncProgress, getSyncProgress, STARTGG_SYNC_LOCK } from '$lib/server/store';
 import { flushPendingBracketMatches } from '$lib/server/startgg-reporter';
 import { pushBracketSeeding, gql, EVENT_PHASES_QUERY, TOURNAMENT_QUERY, fetchPhaseGroups } from '$lib/server/startgg';
 import { assignBracketSplit, getTournamentParticipants, updateParticipantEvents } from '$lib/server/startgg-admin';
@@ -20,7 +20,7 @@ import { isAllToMainMode } from '$lib/modes';
 import { isAwaitingArrivals } from '$lib/server/swiss';
 import { sendMessage } from '$lib/server/discord';
 
-const SYNC_LOCK = 'lock:startgg-sync';
+const SYNC_LOCK = STARTGG_SYNC_LOCK;
 
 // Pushing a bracket and its queued results is a few dozen StartGG calls, and results
 // keep being reported while it runs. Give it room instead of dying halfway.

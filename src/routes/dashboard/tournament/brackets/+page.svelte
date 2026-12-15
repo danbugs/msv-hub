@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
 	import type { TournamentState, BracketMatch, BracketState, Entrant } from '$lib/types/tournament';
 	import BracketView from '$lib/components/BracketView.svelte';
+	import UndoBar from '$lib/components/UndoBar.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { computeWaves, getWaveSummary } from '$lib/waves';
 	import { isAllToMainMode, isSplitStartMode, modeLabel } from '$lib/modes';
@@ -559,6 +561,8 @@
 			</a>
 		{/if}
 	</div>
+
+	{#if tournament}<UndoBar version={tournament.updatedAt} onRestored={async () => { await loadTournament(); if (tournament?.phase === 'swiss') goto('/dashboard/tournament/swiss'); }} />{/if}
 
 	{#if error}
 		<div class="mt-4 flex items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive break-words">

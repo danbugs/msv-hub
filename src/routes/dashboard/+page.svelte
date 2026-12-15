@@ -30,8 +30,17 @@
 
 	async function restoreSnapshot(s: SnapshotMeta) {
 		const when = new Date(s.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		const preview = await fetch('/api/tournament/snapshots', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ slug: snapshots.slug, ts: s.ts, preview: true })
+		}).catch(() => null);
+		const p = preview ? await preview.json().catch(() => ({})) : {};
+		if (!preview?.ok) { restoreError = p.error ?? 'Could not check the restore'; return; }
+		const lines: string[] = p.lines ?? [];
 		if (!confirm(
 			`Restore MSV Hub to how it was at ${when} (${s.reason.toLowerCase()})?\n\n` +
+			(lines.length ? lines.map((l) => `• ${l}`).join('\n') + '\n\n' : '') +
 			'This only rolls back MSV Hub. StartGG is NOT changed — if results were already pushed there, ' +
 			'you may need to fix them on StartGG or re-sync. The current state is saved first, so you can undo this.'
 		)) return;
