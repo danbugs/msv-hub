@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import {
 	reportBracketMatch, isGauntletRedemptionReady, generateGauntletRedemption,
-	prebuildSplitRedemption, swissOpponents, swissWins, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations
+	prebuildSplitRedemption, swissOpponents, swissWins, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations, streamAppearances
 } from '$lib/server/swiss';
 import type { BracketState } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
@@ -71,25 +71,14 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 		const otherBracket = tournament.brackets[otherName];
 		const otherHasStream = otherBracket?.matches.some((m) => m.isStream && !m.winnerId) ?? false;
 
-		// Cumulative stream appearances across all Swiss rounds + brackets.
-		// Used to spread stream time across more players instead of same seeds each week.
-		const streamCountByPlayer = new Map<string, number>();
-		const tally = (ids: (string | undefined)[]) => {
-			for (const id of ids) if (id) streamCountByPlayer.set(id, (streamCountByPlayer.get(id) ?? 0) + 1);
-		};
-		for (const r of tournament.rounds) for (const m of r.matches) if (m.isStream) tally([m.topPlayerId, m.bottomPlayerId]);
-		for (const bn of ['main', 'redemption'] as const) {
-			const b = tournament.brackets?.[bn];
-			if (b) for (const m of b.matches) if (m.isStream) tally([m.topPlayerId, m.bottomPlayerId]);
-		}
+		// Stream appearances tonight, so the stream goes to players who haven't had it.
+		const streamCountByPlayer = streamAppearances(tournament);
 
-		// On a split-start night the two brackets share the room from the first round on,
-		// so neither may take a station the other is playing on.
-		const sharedRoom = tournament.brackets.main.winnersCount !== undefined && !!otherBracket;
+		// Neither bracket may take a station the other is playing on.
 		tournament.brackets[bracketName] = reportBracketMatch(
 			bracket, matchId, winnerId, topCharacters, bottomCharacters, topScore, bottomScore,
 			tournament.settings, bracketName, otherHasStream, gameWinners, isDQ, streamCountByPlayer,
-			tournament.mode, sharedRoom ? stationsInUse(otherBracket) : undefined
+			tournament.mode, otherBracket ? stationsInUse(otherBracket) : undefined
 		);
 	} catch (err) {
 		return Response.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 400 });
@@ -205,9 +194,11 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 						.filter((m) => m.station !== undefined && !m.winnerId)
 						.map((m) => m.station!)
 				);
+				// One stream set at a time: this bracket may be holding it.
+				const thisHasStream = tournament.brackets[bracketName].matches.some((m) => m.isStream && !m.winnerId);
 				tournament.brackets[otherName] = assignBracketStations(
 					otherBracket, tournament.settings, otherName as 'main' | 'redemption',
-					false, undefined, thisBracketOccupied, tournament.mode
+					thisHasStream, streamAppearances(tournament), thisBracketOccupied, tournament.mode
 				);
 				otherBracketReassigned = true;
 			}
