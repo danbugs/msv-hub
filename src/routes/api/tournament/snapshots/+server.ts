@@ -5,6 +5,32 @@ import {
 } from '$lib/server/store';
 import { describeUndo, undoEffectLines, keepStartggState } from '$lib/undo';
 import { logRiskyAction } from '$lib/server/action-log';
+import { carryResultsForward } from '$lib/server/undo-carry';
+import type { TournamentState } from '$lib/types/tournament';
+
+/**
+ * The undo point, with StartGG's side as it is now and every result entered since carried
+ * over. A carried bracket result still waiting for StartGG stays in the queue to be sent.
+ */
+function restoreKeepingResults(snap: TournamentState, now: TournamentState): TournamentState {
+	const { state, landed } = carryResultsForward(keepStartggState(snap, now), now);
+	const sync = state.startggSync;
+	if (sync && now.startggSync) {
+		// Still waiting for StartGG before the undo: still waiting after it, on the set it landed on.
+		for (const key of now.startggSync.pendingBracketMatchIds) {
+			const to = landed.get(key);
+			if (to && !sync.pendingBracketMatchIds.includes(to)) sync.pendingBracketMatchIds.push(to);
+		}
+		// A carried result StartGG refused (and so never queued) keeps its error showing, or
+		// StartGG would quietly lack it.
+		for (const e of now.startggSync.errors) {
+			const bracket = e.matchId.split('-')[0];
+			const to = landed.get(`${bracket}:${e.matchId}`)?.slice(bracket.length + 1);
+			if (to && !sync.errors.some((x) => x.matchId === to)) sync.errors.push({ ...e, matchId: to });
+		}
+	}
+	return state;
+}
 
 /**
  * GET — snapshots for the active tournament, or the last deleted one if none is active.
@@ -41,7 +67,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	if (current && current.slug !== slug) {
 		return Response.json({ error: `That undo point belongs to ${snap.name}, not the tournament running now (${current.name}).` }, { status: 409 });
 	}
-	if (preview) return Response.json({ lines: current ? undoEffectLines(describeUndo(current, snap)) : [] });
+	if (preview) {
+		if (!current) return Response.json({ lines: [] });
+		const { state: after, kept, lost } = carryResultsForward(keepStartggState(snap, current), current);
+		// Compared with what the undo really leaves, so a phase the carry finishes again or a
+		// fix the undo reverts is described as it will be.
+		const effect = describeUndo(current, after);
+		const lines = undoEffectLines({ ...effect, resultsLost: 0 });
+		if (kept) lines.push(`${kept} result${kept === 1 ? '' : 's'} entered since then will be kept.`);
+		if (effect.resultsLost) {
+			const n = effect.resultsLost;
+			lines.push(`${n} result${n === 1 ? '' : 's'} will go back to how ${n === 1 ? 'it was' : 'they were'} then${lost.length ? ` (${lost.join(', ')})` : ''}. Re-enter any that were right.`);
+		}
+		return Response.json({ lines });
+	}
 
 	// A running StartGG sync saves the tournament it read when it started, which would
 	// quietly put back everything this undo removes.
@@ -54,7 +93,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const now = await getActiveTournament();
 		// Snapshot the current state first so the restore itself can be undone.
 		if (now) await snapshotTournament(now, 'Before undo', locals.user.email);
-		await saveTournament(now ? keepStartggState(snap, now) : snap);
+		await saveTournament(now ? restoreKeepingResults(snap, now) : snap);
 	} finally {
 		await releaseLock(STARTGG_SYNC_LOCK);
 	}
