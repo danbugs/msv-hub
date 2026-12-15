@@ -4,6 +4,7 @@ import { fetchAllSets, fetchAllEntrants, gql, PHASE_GROUP_SEEDS_QUERY } from '$l
 import { generateBracket, reportBracketMatch, assignBracketStations, placeInNextMatch, autoAdvanceByes, isAwaitingArrivals } from '$lib/server/swiss';
 import type { BracketMatch, FinalStanding } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
+import { logRiskyAction } from '$lib/server/action-log';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type GqlRecord = Record<string, any>;
@@ -18,7 +19,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 	const tournament = await getActiveTournament();
 	if (!tournament) return Response.json({ error: 'No active tournament' }, { status: 404 });
-	await snapshotTournament(tournament, 'Before bracket sync from StartGG', locals.user.email);
 
 	const isGauntlet = tournament.mode === 'gauntlet';
 	const allPlayersToMain = isAllToMainMode(tournament.mode);
@@ -37,16 +37,22 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		tournament.brackets?.main?.winnersCount !== undefined &&
 		(tournament.startggSync?.redemptionHeld || isAwaitingArrivals(redemption))
 	) {
-		return Response.json(
-			{ error: "Redemption isn't on StartGG yet: it goes up once every seat is filled, so there is nothing to sync from. The hub's redemption bracket is the one in use." },
-			{ status: 409 }
-		);
+		// Not a failure: StartGG has nothing newer than the hub, so the two already agree.
+		return Response.json({
+			ok: true,
+			nothingToSync: true,
+			message: "Nothing to sync yet: redemption goes up on StartGG once every seat is filled. Until then the hub's redemption bracket is the only one, so there is nothing to sync."
+		});
 	}
+
 
 	const eventId = bracketName === 'main'
 		? tournament.startggMainBracketEventId
 		: tournament.startggRedemptionBracketEventId;
 	if (!eventId) return Response.json({ error: `No ${bracketName} bracket event linked` }, { status: 400 });
+
+	await snapshotTournament(tournament, `Before ${bracketName} bracket sync from StartGG`, locals.user.email);
+	await logRiskyAction(locals.user.email, `Sync from StartGG (${bracketName} bracket)`, tournament.name);
 
 	// Build bracket entrant ID → MSV Hub entrant ID translation.
 	// For gauntlet, stored IDs may already be bracket IDs, so match by gamerTag.

@@ -465,6 +465,11 @@
 	let redemptionSyncing = $state(false);
 	let redemptionSyncResult = $state('');
 	async function syncFromStartGG() {
+		// A split-start redemption is not on StartGG until it is full: nothing to pull, nothing to ask.
+		if (activeBracket === 'redemption' && tournament?.brackets?.main?.winnersCount !== undefined && tournament?.startggSync?.redemptionHeld) {
+			syncResult = JSON.stringify({ summary: "Nothing to sync yet: redemption goes up on StartGG once every seat is filled. Until then the hub's redemption bracket is the only one.", debug: [] });
+			return;
+		}
 		if (!confirm(`Sync ${activeBracket} bracket from StartGG? This overwrites MSV Hub's bracket state with StartGG's current results.`)) return;
 		syncingFromStartGG = true;
 		syncResult = '';
@@ -474,7 +479,9 @@
 			body: JSON.stringify({ bracketName: activeBracket })
 		});
 		const data = await res.json();
-		if (res.ok) {
+		if (res.ok && data.nothingToSync) {
+			syncResult = JSON.stringify({ summary: data.message, debug: [] });
+		} else if (res.ok) {
 			syncResult = JSON.stringify({ summary: `Synced ${data.synced}/${data.totalSetsOnStartGG} matches (${data.notFound} unmatched)`, debug: data.debug ?? [] });
 		}
 		else error = toErrorString(data.error) || 'Sync failed';
