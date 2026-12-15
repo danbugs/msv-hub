@@ -472,31 +472,33 @@ export function assignBracketStations(
 	}
 	ready.sort((a, b) => (waveOrder.get(a.id) ?? Infinity) - (waveOrder.get(b.id) ?? Infinity));
 
+	// The finals (winners, losers, grand) are what people tune in for: always streamed.
+	const sides = updated.matches.filter((m) => !m.id.includes('-GF'));
+	const winnersFinal = Math.max(...sides.map((m) => m.round));
+	const losersFinal = Math.min(...sides.map((m) => m.round));
+	const isFinal = (m: BracketMatch) => m.id.includes('-GF') || m.round === winnersFinal || (losersFinal < 0 && m.round === losersFinal);
+
 	// Only auto-assign stream for main bracket, and only if no other bracket has stream
 	const activeStream = updated.matches.find((m) => m.isStream && !m.winnerId);
 	if (bracketName !== 'redemption' && !activeStream && !otherBracketHasStream) {
-		// Priority: GFR > GF > Winners (highest round) > Losers (deepest round).
-		// This prevents LR1 (abs round 3) from stealing stream priority from WR2 (abs round 2)
-		// just because StartGG numbers LR rounds starting at -3 in a 16-player DE.
+		// The finals always go on stream. Otherwise the stream goes to the set whose
+		// players have been on it least tonight, so the same top seeds aren't streamed
+		// every round; among those, the deepest set (GFR > GF > winners > losers).
 		function priority(m: BracketMatch): number {
 			if (m.id.includes('-GFR-')) return 100000;
 			if (m.id.includes('-GF-')) return 90000;
 			if (m.round > 0) return 10000 + m.round; // winners: higher round = higher priority
 			return Math.abs(m.round); // losers: deeper round = higher priority
 		}
-		const maxP = Math.max(...ready.map((m) => priority(m)));
-		const topPMatches = ready.filter((m) => priority(m) === maxP);
-		// Shuffle first so equal-priority matches get a fair random pick
+		const streamCount = (id?: string) => (id ? streamCountByPlayer?.get(id) ?? 0 : 0);
+		const seen = (m: BracketMatch) => (isFinal(m) ? 0 : streamCount(m.topPlayerId) + streamCount(m.bottomPlayerId));
+		const topPMatches = [...ready];
+		// Shuffle first so equal sets get a fair random pick
 		for (let i = topPMatches.length - 1; i > 0; i--) {
 			const j = Math.floor(Math.random() * (i + 1));
 			[topPMatches[i], topPMatches[j]] = [topPMatches[j], topPMatches[i]];
 		}
-		const streamCount = (id?: string) => (id ? streamCountByPlayer?.get(id) ?? 0 : 0);
-		topPMatches.sort((a, b) => {
-			const aC = streamCount(a.topPlayerId) + streamCount(a.bottomPlayerId);
-			const bC = streamCount(b.topPlayerId) + streamCount(b.bottomPlayerId);
-			return aC - bC;
-		});
+		topPMatches.sort((a, b) => seen(a) - seen(b) || priority(b) - priority(a));
 		const streamCandidate = topPMatches[0];
 		if (streamCandidate) {
 			const idx = updated.matches.findIndex((m) => m.id === streamCandidate.id);
@@ -534,6 +536,9 @@ export function assignBracketStations(
 		const i = updated.matches.findIndex((m) => m.id === rm.id);
 		if (i < 0) continue;
 		if (updated.matches[i].station !== undefined) continue;
+		// A final waits for the stream setup rather than starting off stream; the report
+		// that frees the stream puts it there.
+		if (bracketName !== 'redemption' && isFinal(rm) && (activeStream || otherBracketHasStream)) continue;
 		for (const s of stationPool) {
 			if (usedStations.has(s)) continue;
 			updated.matches[i] = { ...updated.matches[i], station: s };
@@ -644,7 +649,21 @@ export function recommendStreamMatches(
 		};
 	});
 
-	return scored.sort((a, b) => b.hypeScore - a.hypeScore);
+	// Someone already on stream tonight only gets it again when every set has such a player.
+	const seen = new Map(pairings.map(([t, b]) => [`r${currentRound}-${t}-${b}`, (streamCountByPlayer?.get(t) ?? 0) + (streamCountByPlayer?.get(b) ?? 0)]));
+	return scored.sort((a, b) => (seen.get(a.matchId) ?? 0) - (seen.get(b.matchId) ?? 0) || b.hypeScore - a.hypeScore);
+}
+
+/** Times each player has been on stream tonight, Swiss and both brackets. */
+export function streamAppearances(t: { rounds?: { matches: { isStream?: boolean; topPlayerId?: string; bottomPlayerId?: string }[] }[]; brackets?: { main?: BracketState; redemption?: BracketState } }): Map<string, number> {
+	const count = new Map<string, number>();
+	const tally = (m: { isStream?: boolean; topPlayerId?: string; bottomPlayerId?: string }) => {
+		if (!m.isStream) return;
+		for (const id of [m.topPlayerId, m.bottomPlayerId]) if (id) count.set(id, (count.get(id) ?? 0) + 1);
+	};
+	for (const r of t.rounds ?? []) r.matches.forEach(tally);
+	for (const b of [t.brackets?.main, t.brackets?.redemption]) b?.matches.forEach(tally);
+	return count;
 }
 
 // ── Cinderella bonus ─────────────────────────────────────────────────────

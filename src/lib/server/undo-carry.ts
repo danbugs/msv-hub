@@ -11,7 +11,7 @@
 import type { BracketMatch, BracketState, SwissMatch, TournamentState } from '$lib/types/tournament';
 import {
 	reportBracketMatch, seatSplitRedemptionArrivals, assignBracketStations,
-	isGauntletRedemptionReady, generateGauntletRedemption
+	isGauntletRedemptionReady, generateGauntletRedemption, streamAppearances
 } from '$lib/server/swiss';
 import { isAllToMainMode } from '$lib/modes';
 
@@ -147,7 +147,7 @@ export function carryResultsForward(restored: TournamentState, current: Tourname
 	const streaming = (b?: BracketState) => b?.matches.some((m) => m.isStream && !m.winnerId) ?? false;
 	if (state.brackets?.main && state.settings) {
 		// The stream set may be in the other bracket: one set on stream at a time.
-		state.brackets.main = assignBracketStations(state.brackets.main, state.settings, 'main', streaming(state.brackets.redemption), undefined, stationsOf(state.brackets.redemption), state.mode);
+		state.brackets.main = assignBracketStations(state.brackets.main, state.settings, 'main', streaming(state.brackets.redemption), streamAppearances(state), stationsOf(state.brackets.redemption), state.mode);
 		if (state.brackets.redemption) {
 			state.brackets.redemption = assignBracketStations(state.brackets.redemption, state.settings, 'redemption', streaming(state.brackets.main), undefined, stationsOf(state.brackets.main), state.mode);
 		}
