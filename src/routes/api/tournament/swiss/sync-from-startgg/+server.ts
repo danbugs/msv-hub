@@ -8,6 +8,7 @@
 import type { RequestHandler } from './$types';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import { gql } from '$lib/server/startgg';
+import { logRiskyAction } from '$lib/server/action-log';
 
 type GqlRecord = Record<string, unknown>;
 
@@ -31,9 +32,10 @@ export const POST: RequestHandler = async ({ locals }) => {
 
 	const tournament = await getActiveTournament();
 	if (!tournament) return Response.json({ error: 'No active tournament' }, { status: 404 });
-	await snapshotTournament(tournament, 'Before Swiss sync from StartGG', locals.user.email);
 	if (tournament.phase !== 'swiss') return Response.json({ error: 'Tournament is not in Swiss phase' }, { status: 400 });
 	if (!tournament.startggPhase1Groups?.length) return Response.json({ error: 'No Swiss phase groups linked' }, { status: 400 });
+	await snapshotTournament(tournament, 'Before Swiss sync from StartGG', locals.user.email);
+	await logRiskyAction(locals.user.email, 'Sync from StartGG (Swiss)', tournament.name);
 
 	// StartGG entrant ID → MSV Hub entrant ID
 	const startggToMsvHub = new Map<number, string>();

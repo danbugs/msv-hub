@@ -5,6 +5,7 @@ import { restartPhase, addEntrantsToPhase, getTournamentParticipants, updatePart
 import { generateBracket, assignBracketStations } from '$lib/server/swiss';
 import type { FinalStanding } from '$lib/types/tournament';
 import { isShortSwissMode, modeLabel } from '$lib/modes';
+import { logRiskyAction } from '$lib/server/action-log';
 
 // Helper: resolve a phase group ID and phaseId for an event
 async function resolveEventPhase(eventId: number): Promise<{ phaseId: number; pgId: number } | null> {
@@ -54,6 +55,7 @@ export const POST: RequestHandler = async ({ locals }) => {
 	const tournament = await getActiveTournament();
 	if (!tournament) return Response.json({ error: 'No active tournament' }, { status: 404 });
 	await snapshotTournament(tournament, 'Before StartGG reset', locals.user.email);
+	await logRiskyAction(locals.user.email, 'Reset StartGG (everyone back to Swiss round 1)', tournament.name);
 
 	const logs: string[] = [];
 	const log = (msg: string) => { logs.push(msg); console.log(`[reset-startgg] ${msg}`); };

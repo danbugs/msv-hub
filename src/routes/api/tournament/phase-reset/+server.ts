@@ -3,6 +3,7 @@ import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/se
 import { pushPairingsToPhaseGroup } from '$lib/server/startgg';
 import { triggerConversionAndCache } from '$lib/server/startgg-reporter';
 import { restartPhase } from '$lib/server/startgg-admin';
+import { logRiskyAction } from '$lib/server/action-log';
 
 /**
  * POST — Automatically restarts the phase on StartGG, re-seeds with current pairings,
@@ -13,10 +14,10 @@ export const POST: RequestHandler = async ({ locals }) => {
 
 	const tournament = await getActiveTournament();
 	if (!tournament) return Response.json({ error: 'No active tournament' }, { status: 404 });
-	await snapshotTournament(tournament, 'Before phase reset', locals.user.email);
-
 	const pending = tournament.startggSync?.pendingPhaseReset;
 	if (!pending) return Response.json({ error: 'No pending phase reset' }, { status: 400 });
+	await snapshotTournament(tournament, 'Before phase reset', locals.user.email);
+	await logRiskyAction(locals.user.email, `Reset StartGG phase (Swiss round ${pending.roundNumber})`, tournament.name);
 
 	const { roundNumber, phaseGroupId, phaseId } = pending;
 	const round = tournament.rounds.find((r) => r.number === roundNumber);

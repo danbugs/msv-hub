@@ -3,6 +3,7 @@ import { getActiveTournament, saveTournament } from '$lib/server/store';
 import { pushPairingsToPhaseGroup, validateStartGGToken, StartGGAuthError } from '$lib/server/startgg';
 import { addEntrantsToPhase, restartPhase } from '$lib/server/startgg-admin';
 import { triggerConversionAndCache } from '$lib/server/startgg-reporter';
+import { logRiskyAction } from '$lib/server/action-log';
 
 /**
  * POST — Re-push pairings for a given Swiss round to StartGG.
@@ -40,6 +41,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	if (!pgId || !roundPhaseId) {
 		return Response.json({ error: `No StartGG phase group mapped for round ${roundNumber}` }, { status: 400 });
 	}
+
+	await logRiskyAction(locals.user.email, `Re-push pairings to StartGG (Swiss round ${roundNumber})`, tournament.name,
+		"It rewrites that round's pairings on StartGG; any results already on StartGG for that round may need re-reporting.");
 
 	// Step 1: Add all entrants to this round's phase (they're only in R1 by default)
 	if (roundNumber > 1 && tournament.startggEventId) {

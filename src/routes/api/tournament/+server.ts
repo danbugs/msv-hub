@@ -3,6 +3,7 @@ import { saveTournament, getActiveTournament, deleteTournament, snapshotTourname
 import { calculateRecommendedRounds, generateBracket, assignBracketStations } from '$lib/server/swiss';
 import type { TournamentState, TournamentMode, Entrant, FinalStanding, TournamentSettings } from '$lib/types/tournament';
 import { isShortSwissMode } from '$lib/modes';
+import { logRiskyAction, UNDO_FROM_DASHBOARD } from '$lib/server/action-log';
 
 /** GET — fetch the active tournament */
 export const GET: RequestHandler = async ({ locals }) => {
@@ -106,6 +107,7 @@ export const DELETE: RequestHandler = async ({ locals }) => {
 	const tournament = await getActiveTournament();
 	if (!tournament) return Response.json({ error: 'No active tournament' }, { status: 404 });
 	await snapshotTournament(tournament, 'Before delete', locals.user.email);
+	await logRiskyAction(locals.user.email, 'Delete tournament', tournament.name, UNDO_FROM_DASHBOARD);
 
 	await deleteTournament(tournament.slug);
 	return Response.json({ ok: true });
