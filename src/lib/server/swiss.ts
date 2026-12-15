@@ -443,6 +443,20 @@ export function assignStations(
 
 // ── Bracket station assignment ────────────────────────────────────────────
 
+/** Winners finals, losers finals and grand finals: what people tune in for, always streamed. */
+export function isBracketFinal(bracket: BracketState, m: BracketMatch): boolean {
+	if (m.id.includes('-GF')) return true;
+	const sides = bracket.matches.filter((x) => !x.id.includes('-GF'));
+	const winnersFinal = Math.max(...sides.map((x) => x.round));
+	const losersFinal = Math.min(...sides.map((x) => x.round));
+	return m.round === winnersFinal || (losersFinal < 0 && m.round === losersFinal);
+}
+
+/** A main final ready to play but held off a station until the stream setup is free. */
+export function hasFinalWaitingForStream(main: BracketState | undefined): boolean {
+	return !!main?.matches.some((m) => m.topPlayerId && m.bottomPlayerId && !m.winnerId && m.station === undefined && isBracketFinal(main, m));
+}
+
 export function assignBracketStations(
 	bracket: BracketState,
 	settings: TournamentSettings,
@@ -472,11 +486,7 @@ export function assignBracketStations(
 	}
 	ready.sort((a, b) => (waveOrder.get(a.id) ?? Infinity) - (waveOrder.get(b.id) ?? Infinity));
 
-	// The finals (winners, losers, grand) are what people tune in for: always streamed.
-	const sides = updated.matches.filter((m) => !m.id.includes('-GF'));
-	const winnersFinal = Math.max(...sides.map((m) => m.round));
-	const losersFinal = Math.min(...sides.map((m) => m.round));
-	const isFinal = (m: BracketMatch) => m.id.includes('-GF') || m.round === winnersFinal || (losersFinal < 0 && m.round === losersFinal);
+	const isFinal = (m: BracketMatch) => isBracketFinal(updated, m);
 
 	// Only auto-assign stream for main bracket, and only if no other bracket has stream
 	const activeStream = updated.matches.find((m) => m.isStream && !m.winnerId);

@@ -1,5 +1,6 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { getActiveTournament, saveTournament } from '$lib/server/store';
+import { assignBracketStations, isBracketFinal, streamAppearances } from '$lib/server/swiss';
 
 /** PUT — set stream match for a bracket */
 export const PUT: RequestHandler = async ({ request, locals }) => {
@@ -34,8 +35,18 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 				.map((m) => m.station!)
 		);
 		targetMatch.isStream = false;
-		for (const s of pool) {
-			if (!usedStations.has(s)) { targetMatch.station = s; break; }
+		// Off the stream setup: its own half first, then anywhere free, else it waits. Left
+		// on the stream setup without the flag, the next report would send a second set there.
+		const free = [...pool, ...allRegular].find((s) => !usedStations.has(s));
+		if (free === undefined) delete targetMatch.station;
+		else targetMatch.station = free;
+		// A final held back for the stream takes it now, rather than when this set ends.
+		const { main, redemption } = tournament.brackets;
+		// Not the set just taken off: a TO turning a final off stream (a broken setup) means it.
+		const waitingFinal = main.matches.some((m) => m.id !== targetMatch.id && m.topPlayerId && m.bottomPlayerId && !m.winnerId && m.station === undefined && isBracketFinal(main, m));
+		if (waitingFinal && !redemption?.matches.some((m) => m.isStream && !m.winnerId)) {
+			const redemptionStations = new Set((redemption?.matches ?? []).filter((m) => m.station !== undefined && !m.winnerId).map((m) => m.station!));
+			tournament.brackets.main = assignBracketStations(main, tournament.settings, 'main', false, streamAppearances(tournament), redemptionStations, tournament.mode);
 		}
 		await saveTournament(tournament);
 		return Response.json({ ok: true, removed: true });
@@ -61,15 +72,18 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 	// Swap stations: old stream match gets the new stream match's station, new stream match gets stream station
 	const targetOldStation = targetMatch.station;
 
-	for (const b of Object.values(tournament.brackets).filter(Boolean)) {
-		for (const m of b!.matches) {
-			if (m.isStream && m.id !== targetMatch.id) {
-				m.isStream = false;
-				// Give the old stream match the new stream match's old station
-				if (m.station === streamStn && !m.winnerId && targetOldStation !== undefined) {
-					m.station = targetOldStation;
-				}
-			}
+	for (const [name, b] of Object.entries(tournament.brackets)) {
+		for (const m of b?.matches ?? []) {
+			// Finished sets keep the flag: it records who was on stream, which spreads it later.
+			if (!m.isStream || m.id === targetMatch.id || m.winnerId) continue;
+			m.isStream = false;
+			if (m.station !== streamStn) continue;
+			// The old stream set takes the new one's station, or a free one when the new one
+			// was still waiting, so the two never share the stream setup.
+			const pool = [...(name === 'redemption' ? redemptionPool : mainPool), ...allRegular];
+			const free = targetOldStation ?? pool.find((s) => !usedStations.has(s));
+			if (free === undefined) delete m.station;
+			else { m.station = free; usedStations.add(free); }
 		}
 	}
 

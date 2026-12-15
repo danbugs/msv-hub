@@ -1,7 +1,7 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import { fetchAllSets, fetchAllEntrants, gql, PHASE_GROUP_SEEDS_QUERY } from '$lib/server/startgg';
-import { generateBracket, reportBracketMatch, assignBracketStations, placeInNextMatch, autoAdvanceByes, isAwaitingArrivals, streamAppearances } from '$lib/server/swiss';
+import { generateBracket, reportBracketMatch, assignBracketStations, placeInNextMatch, autoAdvanceByes, isAwaitingArrivals, streamAppearances, hasFinalWaitingForStream } from '$lib/server/swiss';
 import type { BracketMatch, FinalStanding } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
 import { logRiskyAction } from '$lib/server/action-log';
@@ -399,6 +399,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	// Off the other bracket's stations, and the stream to whoever has had it least.
 	const otherStations = new Set((otherBracket?.matches ?? []).filter((m) => m.station !== undefined && !m.winnerId).map((m) => m.station!));
 	tournament.brackets[bracketName] = assignBracketStations(bracket, tournament.settings, bracketName, otherHasStream, streamAppearances(tournament), otherStations, tournament.mode);
+	// Syncing redemption may have ended the stream set main's final is waiting on.
+	const syncedBracket = tournament.brackets[bracketName]!;
+	if (bracketName === 'redemption' && hasFinalWaitingForStream(tournament.brackets.main) && !syncedBracket.matches.some((m) => m.isStream && !m.winnerId)) {
+		const taken = new Set(syncedBracket.matches.filter((m) => m.station !== undefined && !m.winnerId).map((m) => m.station!));
+		tournament.brackets.main = assignBracketStations(tournament.brackets.main!, tournament.settings, 'main', false, streamAppearances(tournament), taken, tournament.mode);
+	}
 
 	if (tournament.startggSync) {
 		tournament.startggSync.errors = tournament.startggSync.errors.filter(

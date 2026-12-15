@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import {
 	reportBracketMatch, isGauntletRedemptionReady, generateGauntletRedemption,
-	prebuildSplitRedemption, swissOpponents, swissWins, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations, streamAppearances
+	prebuildSplitRedemption, swissOpponents, swissWins, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations, streamAppearances, hasFinalWaitingForStream
 } from '$lib/server/swiss';
 import type { BracketState } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
@@ -247,6 +247,12 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 		const ourBracket = tournament.brackets[bracketName];
 		const freshMatchIds = new Set(freshBracket.matches.map((m) => m.id));
 		const ourMatchMap = new Map(ourBracket.matches.map((m) => [m.id, m]));
+		// What the saved copy already has in play (the set reported here is done): a station
+		// or the stream we handed out only carries over where it is still free.
+		const freshOpen = [...freshBracket.matches, ...(fresh.brackets[bracketName === 'main' ? 'redemption' : 'main']?.matches ?? [])]
+			.filter((m) => !m.winnerId && m.id !== matchId);
+		const freshTaken = new Set(freshOpen.filter((m) => m.station !== undefined).map((m) => m.station!));
+		let freshStreaming = freshOpen.some((m) => m.isStream);
 
 		// Merge existing fresh matches
 		for (let i = 0; i < freshBracket.matches.length; i++) {
@@ -265,8 +271,11 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 			// each other (e.g. WR2 loser drop-in + LR1 winner into same LR2 match).
 			if (om.topPlayerId && !fm.topPlayerId) fm.topPlayerId = om.topPlayerId;
 			if (om.bottomPlayerId && !fm.bottomPlayerId) fm.bottomPlayerId = om.bottomPlayerId;
-			if (om.station !== undefined && fm.station === undefined) fm.station = om.station;
-			if (om.isStream && !fm.isStream) fm.isStream = om.isStream;
+			if (om.station !== undefined && fm.station === undefined && !freshTaken.has(om.station)) {
+				fm.station = om.station;
+				freshTaken.add(om.station);
+				if (om.isStream && !freshStreaming) { fm.isStream = true; freshStreaming = true; }
+			}
 			if (om.calledAt && !fm.calledAt) fm.calledAt = om.calledAt;
 			if (om.reportedAt && !fm.reportedAt) fm.reportedAt = om.reportedAt;
 		}
@@ -310,11 +319,16 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 			if (freshOther) {
 				const ours = new Map(tournament.brackets[otherName]!.matches.map((m) => [m.id, m]));
 				const taken = new Set([...stationsInUse(freshOther), ...stationsInUse(freshBracket)]);
+				// The stream travels with its station, or the next report would put a second set there.
+				const streamTaken = [...freshOther.matches, ...freshBracket.matches].some((m) => m.isStream && !m.winnerId);
+				if (streamTaken) taken.add(tournament.settings.streamStation);
 				for (const fm of freshOther.matches) {
 					if (fm.station !== undefined || fm.winnerId || !fm.topPlayerId || !fm.bottomPlayerId) continue;
-					const station = ours.get(fm.id)?.station;
+					const mine = ours.get(fm.id);
+					const station = mine?.station;
 					if (station === undefined || taken.has(station)) continue;
 					fm.station = station;
+					if (mine?.isStream) fm.isStream = true;
 					taken.add(station);
 				}
 			} else {
@@ -326,6 +340,13 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 			if (!fresh.startggSync) fresh.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
 			const merged = new Set([...fresh.startggSync.pendingBracketMatchIds, ...(tournament.startggSync.pendingBracketMatchIds ?? [])]);
 			fresh.startggSync.pendingBracketMatchIds = [...merged];
+		}
+		// Another report may have freed the stream while this one ran, without seeing the final
+		// this one left waiting for it: hand it over now, or nothing else will.
+		const freshMain = fresh.brackets?.main;
+		const anyStream = [freshMain, fresh.brackets?.redemption].some((b) => b?.matches.some((m) => m.isStream && !m.winnerId));
+		if (freshMain && !anyStream && hasFinalWaitingForStream(freshMain)) {
+			fresh.brackets!.main = assignBracketStations(freshMain, tournament.settings, 'main', false, streamAppearances(fresh), stationsInUse(fresh.brackets?.redemption), tournament.mode);
 		}
 		await saveTournament(fresh);
 		tournament.brackets[bracketName] = freshBracket;

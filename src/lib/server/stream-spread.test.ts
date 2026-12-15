@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateBracket, assignBracketStations, recommendStreamMatches, streamAppearances, reportBracketMatch } from './swiss';
+import { generateBracket, assignBracketStations, recommendStreamMatches, streamAppearances, reportBracketMatch, hasFinalWaitingForStream } from './swiss';
 import type { PlayerStanding, BracketState } from '$lib/types/tournament';
 
 const settings = { numRounds: 3, numStations: 8, streamStation: 1 };
@@ -96,8 +96,10 @@ describe('stream spread', () => {
 		const final = () => b.matches.find((m) => m.round === wf)!;
 		expect(final().topPlayerId && final().bottomPlayerId).toBeTruthy();
 		expect(final().station).toBeUndefined(); // waiting for the stream
+		expect(hasFinalWaitingForStream(b)).toBe(true);
 		b = reportBracketMatch(b, losersSet.id, losersSet.topPlayerId!, undefined, undefined, 2, 0, settings, 'main');
 		expect(final().isStream).toBe(true);
 		expect(final().station).toBe(1);
+		expect(hasFinalWaitingForStream(b)).toBe(false);
 	});
 });
