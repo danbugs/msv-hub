@@ -1,7 +1,7 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import { fetchAllSets, fetchAllEntrants, gql, PHASE_GROUP_SEEDS_QUERY } from '$lib/server/startgg';
-import { generateBracket, reportBracketMatch, assignBracketStations, placeInNextMatch, autoAdvanceByes } from '$lib/server/swiss';
+import { generateBracket, reportBracketMatch, assignBracketStations, placeInNextMatch, autoAdvanceByes, isAwaitingArrivals } from '$lib/server/swiss';
 import type { BracketMatch, FinalStanding } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
 
@@ -27,6 +27,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	const body = await request.json().catch(() => ({}));
 	const bracketName = (body as { bracketName?: string }).bracketName as 'main' | 'redemption' | undefined;
 	if (!bracketName) return Response.json({ error: 'bracketName required' }, { status: 400 });
+
+	// A split-start night builds redemption in the hub first and puts it on StartGG only
+	// once every seat is filled. Until then StartGG's redemption is empty, and rebuilding
+	// from it would wipe the hub's bracket and everyone already seated (#160).
+	const redemption = tournament.brackets?.redemption;
+	if (
+		bracketName === 'redemption' &&
+		tournament.brackets?.main?.winnersCount !== undefined &&
+		(tournament.startggSync?.redemptionHeld || isAwaitingArrivals(redemption))
+	) {
+		return Response.json(
+			{ error: "Redemption isn't on StartGG yet: it goes up once every seat is filled, so there is nothing to sync from. The hub's redemption bracket is the one in use." },
+			{ status: 409 }
+		);
+	}
 
 	const eventId = bracketName === 'main'
 		? tournament.startggMainBracketEventId
