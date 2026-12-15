@@ -84,8 +84,6 @@ export function predictSwissR1Matchups(
 	return out;
 }
 
-export type MatchupPredictor = typeof predictBracketMatchups;
-
 export function predictBracketMatchups(
 	entrants: { seedNum: number; gamerTag: string; playerId?: number }[]
 ): PredictedMatchup[] {
@@ -262,8 +260,7 @@ export interface SwapInfo {
 
 export function resolveCollisions(
 	entrants: { seedNum: number; gamerTag: string; playerId?: number }[],
-	recentMatches: Map<string, HistoricalMatch>,
-	predict: MatchupPredictor = predictBracketMatchups
+	recentMatches: Map<string, HistoricalMatch>
 ): { fixed: { seedNum: number; gamerTag: string; playerId?: number }[]; swaps: SwapInfo[] } {
 	const fixed = entrants.map(e => ({ ...e }));
 	const swaps: SwapInfo[] = [];
@@ -284,7 +281,7 @@ export function resolveCollisions(
 
 	for (let attempt = 0; attempt < 30; attempt++) {
 		fixed.forEach((e, i) => e.seedNum = i + 1);
-		const matchups = predict(fixed);
+		const matchups = predictBracketMatchups(fixed);
 		const collisions = matchups.filter(m =>
 			m.playerId1 && m.playerId2 && recentMatches.has(pairKey(m.playerId1, m.playerId2))
 		);
@@ -323,7 +320,7 @@ export function resolveCollisions(
 
 					[fixed[swapFrom], fixed[to]] = [fixed[to], fixed[swapFrom]];
 					fixed.forEach((e, i) => e.seedNum = i + 1);
-					const newCols = predict(fixed).filter(m =>
+					const newCols = predictBracketMatchups(fixed).filter(m =>
 						m.playerId1 && m.playerId2 && recentMatches.has(pairKey(m.playerId1, m.playerId2))
 					);
 					const s = weightedScore(newCols);

@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
 import { predictBracketMatchups, predictSwissR1Matchups, fetchRecentMatchups, resolveCollisions } from '$lib/server/bracket-predict';
+import { avoidR1Rematches, type RematchCost } from '$lib/r1-avoid';
 
 export const config = { maxDuration: 300 };
 
@@ -42,8 +43,24 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			});
 	}
 
+	if (fix && mode !== 'gauntlet') {
+		// Swiss round 1: same rules as the seeder (stay in your half, the bye seat stays put,
+		// at most three places, top four at most one), so the two never disagree.
+		const cost: RematchCost = new Map();
+		for (const [key, h] of recentMatches) cost.set(key, h.isRegional ? 100 : h.count);
+		const sorted = [...entrants].sort((a, b) => a.seedNum - b.seedNum).map((e) => ({ ...e, playerId: e.playerId ?? -1 }));
+		const order = avoidR1Rematches(sorted, cost);
+		const fixed = order.map((e, i) => ({ seedNum: i + 1, gamerTag: e.gamerTag, playerId: e.playerId === -1 ? undefined : e.playerId }));
+		const swaps = order
+			.map((e, i) => ({ e, from: sorted.indexOf(e), to: i }))
+			// Each swap moves two players; list it once, from the one who moved down.
+			.filter(({ from, to }) => from < to)
+			.map(({ e, from, to }) => ({ from: e.gamerTag, to: sorted[to].gamerTag, fromSeed: from + 1, toSeed: to + 1, reason: 'recent rematch' }));
+		return Response.json({ collisions: findCollisions(fixed), fixedEntrants: fixed, swaps });
+	}
+
 	if (fix) {
-		const { fixed, swaps } = resolveCollisions(entrants, recentMatches, predict);
+		const { fixed, swaps } = resolveCollisions(entrants, recentMatches);
 		const collisions = findCollisions(fixed);
 		return Response.json({ collisions, fixedEntrants: fixed, swaps });
 	}
