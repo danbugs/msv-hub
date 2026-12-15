@@ -17,6 +17,7 @@ import {
 	calculateFinalStandings,
 	generateBracket,
 	prebuildSplitRedemption,
+	swissOpponents,
 	assignBracketStations
 } from '$lib/server/swiss';
 import type { SwissRound, SwissMatch } from '$lib/types/tournament';
@@ -86,16 +87,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 
 		// Everyone each player met in Swiss, so the bracket's opening sets avoid all of those
 		// rematches it can, not only last round's (#160 opened main with a round 2 rematch).
-		const lastRoundOpponents = new Map<string, Set<string>>();
-		for (const r of tournament.rounds.filter((r) => r.status === 'completed')) {
-			for (const m of r.matches) {
-				if (!m.topPlayerId || !m.bottomPlayerId) continue;
-				for (const [a, b] of [[m.topPlayerId, m.bottomPlayerId], [m.bottomPlayerId, m.topPlayerId]]) {
-					if (!lastRoundOpponents.has(a)) lastRoundOpponents.set(a, new Set());
-					lastRoundOpponents.get(a)!.add(b);
-				}
-			}
-		}
+		const lastRoundOpponents = swissOpponents(tournament.rounds);
 
 		if (allToMain) {
 			// All players in one main bracket, no redemption yet.
@@ -108,7 +100,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 				// Split start: redemption exists from the start with every seat held, and fills
 				// as players go out of main's first two losers rounds. Its results wait in the
 				// queue until it is full and on StartGG.
-				tournament.brackets.redemption = prebuildSplitRedemption(mainBracket);
+				tournament.brackets.redemption = prebuildSplitRedemption(mainBracket, lastRoundOpponents);
 				if (!tournament.startggSync) tournament.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
 				tournament.startggSync.redemptionHeld = true;
 				tournament.startggSync.mainBracketPushed = false;

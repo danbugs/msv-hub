@@ -1566,7 +1566,7 @@ function playedEarlyLosersSets(main: BracketState): BracketMatch[] {
  * of the seed expected to lose that set if favourites win everywhere. That is what lets a
  * player be seated the moment their own set ends, without waiting for the rest of the round.
  */
-function planSplitRedemption(main: BracketState): { seed: number; fromMatchId: string }[] {
+function planSplitRedemption(main: BracketState, met?: Map<string, Set<string>>): { seed: number; fromMatchId: string }[] {
 	const cutoff = main.redemptionCutoffRound ?? -1;
 	const sets = playedEarlyLosersSets(main);
 	const seedOf = new Map(main.players.map((p) => [p.entrantId, p.seed]));
@@ -1583,13 +1583,95 @@ function planSplitRedemption(main: BracketState): { seed: number; fromMatchId: s
 	}
 
 	const startsInWinners = (m: BracketMatch) => cutoff < -1 && m.round === cutoff;
-	return [...sets]
+	const plan = [...sets]
 		.sort((a, b) =>
 			Number(startsInWinners(b)) - Number(startsInWinners(a)) ||
 			(expectedLoserSeed.get(a.id) ?? 999) - (expectedLoserSeed.get(b.id) ?? 999) ||
 			a.matchIndex - b.matchIndex
 		)
 		.map((m, i) => ({ seed: i + 1, fromMatchId: m.id }));
+	if (!met?.size) return plan;
+	const side = new Map(sets.map((m) => [m.id, startsInWinners(m)]));
+	return planAvoidingSwissRematches(main, plan, side, seedOf, met);
+}
+
+/**
+ * Rearrange which main set feeds which redemption seat so that the players likely to
+ * arrive don't open redemption against someone they met in Swiss (#160 opened redemption
+ * losers with four of those, Dokiume v Momonokill among them).
+ *
+ * Only sets whose two players are already known count, which is every set a player starts
+ * main losers in; and the likelier loser (the worse seed) counts for more. A set only trades
+ * seats with one on the same redemption side, at most two seeds away, so the seeding still
+ * follows who was expected to go out first.
+ */
+function planAvoidingSwissRematches(
+	main: BracketState,
+	plan: { seed: number; fromMatchId: string }[],
+	side: Map<string, boolean>,
+	seedOf: Map<string, number>,
+	met: Map<string, Set<string>>
+): { seed: number; fromMatchId: string }[] {
+	const byId = new Map(main.matches.map((m) => [m.id, m]));
+	const likelyLosers = (fromMatchId: string): [string, number][] => {
+		const m = byId.get(fromMatchId);
+		if (!m?.topPlayerId || !m.bottomPlayerId) return [];
+		const [fav, dog] = (seedOf.get(m.topPlayerId) ?? 999) <= (seedOf.get(m.bottomPlayerId) ?? 999)
+			? [m.topPlayerId, m.bottomPlayerId] : [m.bottomPlayerId, m.topPlayerId];
+		return [[dog, 0.75], [fav, 0.25]];
+	};
+	const inWinners = plan.filter((a) => side.get(a.fromMatchId)).length;
+	const winnersCount = inWinners >= 2 && inWinners < plan.length ? inWinners : undefined;
+	// Which seeds open redemption against each other: the layout depends only on the seeds.
+	const layout = generateBracket('redemption', plan.map((a) => ({ entrantId: `${HELD_SEAT}${a.seed}`, seed: a.seed })), [], undefined, undefined, winnersCount);
+	const openers = layout.matches
+		.filter((m) => !m.winnerId && m.topPlayerId && m.bottomPlayerId)
+		.map((m) => [Number(m.topPlayerId!.slice(HELD_SEAT.length)), Number(m.bottomPlayerId!.slice(HELD_SEAT.length))] as const);
+
+	const order = plan.map((a) => a.fromMatchId); // order[seed - 1] feeds that seed
+	const risk = () => {
+		let total = 0;
+		for (const [a, b] of openers) {
+			for (const [p, wp] of likelyLosers(order[a - 1])) {
+				for (const [q, wq] of likelyLosers(order[b - 1])) if (met.get(p)?.has(q)) total += wp * wq;
+			}
+		}
+		return total;
+	};
+	const start = new Map(order.map((id, i) => [id, i]));
+	let current = risk();
+	for (let step = 0; step < order.length && current > 0; step++) {
+		let best: { i: number; j: number; r: number } | undefined;
+		for (let i = 0; i < order.length; i++) {
+			for (let j = i + 1; j <= Math.min(order.length - 1, i + 2); j++) {
+				if (side.get(order[i]) !== side.get(order[j])) continue;
+				if (Math.abs(j - start.get(order[i])!) > 2 || Math.abs(i - start.get(order[j])!) > 2) continue;
+				[order[i], order[j]] = [order[j], order[i]];
+				const r = risk();
+				[order[i], order[j]] = [order[j], order[i]];
+				if (r < current - 1e-9 && (!best || r < best.r - 1e-9)) best = { i, j, r };
+			}
+		}
+		if (!best) break;
+		[order[best.i], order[best.j]] = [order[best.j], order[best.i]];
+		current = best.r;
+	}
+	return order.map((fromMatchId, i) => ({ seed: i + 1, fromMatchId }));
+}
+
+/** Everyone each player met in the finished Swiss rounds, both ways round. */
+export function swissOpponents(rounds: SwissRound[]): Map<string, Set<string>> {
+	const met = new Map<string, Set<string>>();
+	for (const r of rounds.filter((x) => x.status === 'completed')) {
+		for (const m of r.matches) {
+			if (!m.topPlayerId || !m.bottomPlayerId) continue;
+			for (const [a, b] of [[m.topPlayerId, m.bottomPlayerId], [m.bottomPlayerId, m.topPlayerId]]) {
+				if (!met.has(a)) met.set(a, new Set());
+				met.get(a)!.add(b);
+			}
+		}
+	}
+	return met;
 }
 
 const HELD_SEAT = 'seat-';
@@ -1598,8 +1680,8 @@ const HELD_SEAT = 'seat-';
  * Split-start main bracket: build redemption up front with every seat held for a player
  * who is still to go out of main. `seatSplitRedemptionArrivals` fills the seats.
  */
-export function prebuildSplitRedemption(main: BracketState): BracketState {
-	const plan = planSplitRedemption(main);
+export function prebuildSplitRedemption(main: BracketState, met?: Map<string, Set<string>>): BracketState {
+	const plan = planSplitRedemption(main, met);
 	const cutoff = main.redemptionCutoffRound ?? -1;
 	const round = new Map(main.matches.map((m) => [m.id, m.round]));
 	const inWinners = cutoff < -1 ? plan.filter((a) => round.get(a.fromMatchId) === cutoff).length : 0;

@@ -215,6 +215,33 @@ describe('split-start bracket', () => {
 		for (const p of out.players) expect(Math.abs(p.seed - Number(p.entrantId.slice(1)))).toBeLessThanOrEqual(3);
 	});
 
+	it('arranges redemption seats so the likely arrivals do not open against a Swiss opponent', () => {
+		const main = makeBracket(32, 16);
+		const byId = new Map(main.matches.map((m) => [m.id, m]));
+		const seedNum = (id: string) => Number(id.slice(1));
+		// Sets fed by main losers round 2 have no players yet: nothing to compare there.
+		const worse = (fromMatchId: string) => {
+			const m = byId.get(fromMatchId)!;
+			if (!m.topPlayerId || !m.bottomPlayerId) return '?';
+			return seedNum(m.topPlayerId) > seedNum(m.bottomPlayerId) ? m.topPlayerId : m.bottomPlayerId;
+		};
+		const openingArrivals = (red: BracketState) => {
+			const from = new Map(red.arrivals!.map((a) => [a.seed, a.fromMatchId]));
+			return red.matches
+				.filter((m) => m.topPendingSeed && m.bottomPendingSeed)
+				.map((m) => [worse(from.get(m.topPendingSeed!)!), worse(from.get(m.bottomPendingSeed!)!)].sort().join(' v '));
+		};
+		// Make the first opening pair of likely arrivals a Swiss rematch.
+		const plain = openingArrivals(prebuildSplitRedemption(main));
+		const [a, b] = plain.find((x) => !x.includes('?'))!.split(' v ');
+		const met = new Map([[a, new Set([b])], [b, new Set([a])]]);
+		const red = prebuildSplitRedemption(main, met);
+		expect(openingArrivals(red)).not.toContain(`${a} v ${b}`);
+		// Same seats and sides: only which main set feeds which seed changed.
+		expect(red.arrivals!.map((x) => x.seed)).toEqual(prebuildSplitRedemption(main).arrivals!.map((x) => x.seed));
+		expect(new Set(red.arrivals!.map((x) => x.fromMatchId))).toEqual(new Set(prebuildSplitRedemption(main).arrivals!.map((x) => x.fromMatchId)));
+	});
+
 	it('24 players: redemption takes the 12 early exits, later exits in winners', () => {
 		let b = makeBracket(24, 12);
 		expect(b.redemptionCutoffRound).toBe(-2);

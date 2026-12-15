@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types';
 import { getActiveTournament, saveTournament, snapshotTournament } from '$lib/server/store';
 import {
 	reportBracketMatch, isGauntletRedemptionReady, generateGauntletRedemption,
-	prebuildSplitRedemption, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations
+	prebuildSplitRedemption, swissOpponents, seatSplitRedemptionArrivals, isAwaitingArrivals, assignBracketStations
 } from '$lib/server/swiss';
 import type { BracketState } from '$lib/types/tournament';
 import { isAllToMainMode } from '$lib/modes';
@@ -105,7 +105,7 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 	let redemptionSeated = 0;
 	const seatConflicts: string[] = [];
 	if (isSplitNight && bracketName === 'main') {
-		const before = tournament.brackets.redemption ?? prebuildSplitRedemption(tournament.brackets.main);
+		const before = tournament.brackets.redemption ?? prebuildSplitRedemption(tournament.brackets.main, swissOpponents(tournament.rounds));
 		const { bracket: seatedBracket, seated, conflicts } = seatSplitRedemptionArrivals(tournament.brackets.main, before);
 		redemptionSeated = seated;
 		seatConflicts.push(...conflicts);
@@ -298,7 +298,7 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 			// Seat from the merged main, onto whatever redemption looks like right now: another
 			// report may have seated someone or finished a redemption set while this one ran.
 			const created = !fresh.brackets!.redemption;
-			const base = fresh.brackets!.redemption ?? prebuildSplitRedemption(freshBracket);
+			const base = fresh.brackets!.redemption ?? prebuildSplitRedemption(freshBracket, swissOpponents(fresh.rounds));
 			const { bracket: seatedBracket } = seatSplitRedemptionArrivals(freshBracket, base);
 			fresh.brackets!.redemption = assignBracketStations(
 				seatedBracket, tournament.settings, 'redemption', false, undefined, stationsInUse(freshBracket), tournament.mode
