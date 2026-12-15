@@ -915,14 +915,20 @@ export function generateBracket(
 			const candidates: number[] = [];
 			const partnerIdx = i % 2 === 0 ? i + 1 : i - 1;
 			if (partnerIdx >= 0 && partnerIdx < numFirstRoundMatches) candidates.push(partnerIdx);
+			const others: number[] = [];
 			for (let j = 0; j < numFirstRoundMatches; j++) {
-				if (j !== i && j !== partnerIdx && !swapped.has(j)) candidates.push(j);
+				if (j !== i && j !== partnerIdx && !swapped.has(j)) others.push(j);
 			}
+			// Nearest seeds first, and never more than three seeds away: with every Swiss
+			// opponent to avoid, an uncapped swap could send seed 9 to open against seed 1.
+			others.sort((a, b) => Math.abs(order[a * 2 + 1] - botIdx) - Math.abs(order[b * 2 + 1] - botIdx));
+			candidates.push(...others);
 
 			for (const j of candidates) {
 				if (swapped.has(j)) continue;
 				const candBotIdx = order[j * 2 + 1];
 				if (candBotIdx >= sortedPlayers.length) continue;
+				if (Math.abs(candBotIdx - botIdx) > 3) continue;
 				const candBotId = sortedPlayers[candBotIdx].entrantId;
 				const candTopIdx = order[j * 2];
 				const candTopId = candTopIdx < sortedPlayers.length ? sortedPlayers[candTopIdx].entrantId : undefined;
@@ -1152,19 +1158,26 @@ function orderAvoidingSplitRematches(
 		);
 
 	let order = [...players].sort((a, b) => a.seed - b.seed).map((p) => p.entrantId);
+	const startIdx = new Map(order.map((id, i) => [id, i]));
+	// Swaps chain across passes; without a cap one player could slide far from their seed.
+	const MAX_DRIFT = 3;
 	let bad = repeats(order);
 	for (let pass = 0; pass < 16 && bad.length > 0; pass++) {
-		const pair = [bad[0].topPlayerId!, bad[0].bottomPlayerId!].map((id) => order.indexOf(id)).sort((a, b) => b - a);
 		let improved: string[] | undefined;
-		// Move the lower seed of the pair first, and as short a distance as possible.
-		search: for (const delta of [1, -1, 2, -2, 3, -3]) {
-			for (const idx of pair) {
-				const other = idx + delta;
-				if (other < 0 || other >= order.length || pair.includes(other)) continue;
-				if (idx < winnersCount !== other < winnersCount) continue;
-				const candidate = [...order];
-				[candidate[idx], candidate[other]] = [candidate[other], candidate[idx]];
-				if (repeats(candidate).length < bad.length) { improved = candidate; break search; }
+		// Try each rematch in turn: one that cannot be moved must not stop the rest.
+		tryPairs: for (const b of bad) {
+			const pair = [b.topPlayerId!, b.bottomPlayerId!].map((id) => order.indexOf(id)).sort((x, y) => y - x);
+			// Move the lower seed of the pair first, and as short a distance as possible.
+			for (const delta of [1, -1, 2, -2, 3, -3]) {
+				for (const idx of pair) {
+					const other = idx + delta;
+					if (other < 0 || other >= order.length || pair.includes(other)) continue;
+					if (idx < winnersCount !== other < winnersCount) continue;
+					if (Math.abs(other - startIdx.get(order[idx])!) > MAX_DRIFT || Math.abs(idx - startIdx.get(order[other])!) > MAX_DRIFT) continue;
+					const candidate = [...order];
+					[candidate[idx], candidate[other]] = [candidate[other], candidate[idx]];
+					if (repeats(candidate).length < bad.length) { improved = candidate; break tryPairs; }
+				}
 			}
 		}
 		if (!improved) break;

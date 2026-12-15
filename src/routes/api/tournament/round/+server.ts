@@ -84,14 +84,15 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 		const mainPlayers = finalStandings.filter((s) => s.bracket === 'main').map((s) => ({ entrantId: s.entrantId, seed: s.rank }));
 		const redemptionPlayers = finalStandings.filter((s) => s.bracket === 'redemption').map((s, i) => ({ entrantId: s.entrantId, seed: i + 1 }));
 
-		// Build last Swiss round opponent map for bracket rematch avoidance
-		const lastSwissRound = tournament.rounds.filter((r) => r.status === 'completed').at(-1);
-		const lastRoundOpponents = new Map<string, string>();
-		if (lastSwissRound) {
-			for (const m of lastSwissRound.matches) {
-				if (m.topPlayerId && m.bottomPlayerId) {
-					lastRoundOpponents.set(m.topPlayerId, m.bottomPlayerId);
-					lastRoundOpponents.set(m.bottomPlayerId, m.topPlayerId);
+		// Everyone each player met in Swiss, so the bracket's opening sets avoid all of those
+		// rematches it can, not only last round's (#160 opened main with a round 2 rematch).
+		const lastRoundOpponents = new Map<string, Set<string>>();
+		for (const r of tournament.rounds.filter((r) => r.status === 'completed')) {
+			for (const m of r.matches) {
+				if (!m.topPlayerId || !m.bottomPlayerId) continue;
+				for (const [a, b] of [[m.topPlayerId, m.bottomPlayerId], [m.bottomPlayerId, m.topPlayerId]]) {
+					if (!lastRoundOpponents.has(a)) lastRoundOpponents.set(a, new Set());
+					lastRoundOpponents.get(a)!.add(b);
 				}
 			}
 		}

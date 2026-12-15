@@ -182,6 +182,39 @@ describe('split-start bracket', () => {
 		expect(shapeOfBracket(b).final).toBe(shapeOfBracket(makeBracket(24, 12)).final);
 	});
 
+	it('avoids rematches from any Swiss round and moves nobody more than three seeds', () => {
+		const players = Array.from({ length: 32 }, (_, i) => ({ entrantId: `p${i + 1}`, seed: i + 1 }));
+		const firstSets = (b: BracketState) =>
+			b.matches.filter((m) => !m.winnerId && m.topPlayerId && m.bottomPlayerId).map((m) => [m.topPlayerId!, m.bottomPlayerId!].sort().join(' v '));
+		const plain = firstSets(makeBracket(32, 16));
+		// Opponents as sets (every Swiss round), like #160's main: two of the plain opening sets.
+		const [a, b] = [plain[0], plain[plain.length - 1]].map((x) => x.split(' v '));
+		const met = new Map<string, Set<string>>();
+		const meet = (x: string, y: string) => {
+			for (const [p, q] of [[x, y], [y, x]]) { if (!met.has(p)) met.set(p, new Set()); met.get(p)!.add(q); }
+		};
+		meet(a[0], a[1]);
+		meet(b[0], b[1]);
+		const out = generateBracket('main', players, [], undefined, met, 16);
+		expect(firstSets(out)).not.toContain(plain[0]);
+		expect(firstSets(out)).not.toContain(plain[plain.length - 1]);
+		for (const p of out.players) expect(Math.abs(p.seed - Number(p.entrantId.slice(1)))).toBeLessThanOrEqual(3);
+	});
+
+	it('a bracket without a split start also moves nobody more than three seeds to dodge a rematch', () => {
+		const players = Array.from({ length: 16 }, (_, i) => ({ entrantId: `p${i + 1}`, seed: i + 1 }));
+		// Seed 9 met seeds 8, 10, 11 and 12 in Swiss: the near swaps are rematches too, and the
+		// only clean one is far away. It must stay a rematch rather than send 9 across the bracket.
+		const met = new Map<string, Set<string>>();
+		const meet = (x: string, y: string) => {
+			for (const [p, q] of [[x, y], [y, x]]) { if (!met.has(p)) met.set(p, new Set()); met.get(p)!.add(q); }
+		};
+		for (const o of ['p8', 'p10', 'p11', 'p12', 'p13']) meet('p9', o);
+		for (const o of ['p10', 'p11', 'p12', 'p13']) meet('p8', o);
+		const out = generateBracket('main', players, [], undefined, met);
+		for (const p of out.players) expect(Math.abs(p.seed - Number(p.entrantId.slice(1)))).toBeLessThanOrEqual(3);
+	});
+
 	it('24 players: redemption takes the 12 early exits, later exits in winners', () => {
 		let b = makeBracket(24, 12);
 		expect(b.redemptionCutoffRound).toBe(-2);
