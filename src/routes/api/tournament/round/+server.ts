@@ -18,6 +18,8 @@ import {
 	generateBracket,
 	prebuildSplitRedemption,
 	swissOpponents,
+	swissWins,
+	orderLosersStartByRecord,
 	assignBracketStations
 } from '$lib/server/swiss';
 import type { SwissRound, SwissMatch } from '$lib/types/tournament';
@@ -93,14 +95,19 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 			// All players in one main bracket, no redemption yet.
 			// Experimental #2: top half of the standings starts in winners, the rest in losers.
 			const winnersCount = isSplitStartMode(tournament.mode) ? Math.ceil(mainPlayers.length / 2) : undefined;
-			let mainBracket = generateBracket('main', mainPlayers, finalStandings, undefined, lastRoundOpponents, winnersCount);
+			// Split start: the losers side opens like one more Swiss round (0-3 v 0-3, 1-2 v 1-2).
+			// The order already avoids rematches, so the bracket keeps it as it is.
+			const wins = swissWins(finalStandings);
+			let mainBracket = winnersCount !== undefined
+				? generateBracket('main', orderLosersStartByRecord(mainPlayers, winnersCount, wins, lastRoundOpponents), finalStandings, undefined, undefined, winnersCount)
+				: generateBracket('main', mainPlayers, finalStandings, undefined, lastRoundOpponents, winnersCount);
 			mainBracket = assignBracketStations(mainBracket, tournament.settings, 'main', false, undefined, undefined, tournament.mode);
 			tournament.brackets = { main: mainBracket };
 			if (winnersCount !== undefined && mainBracket.winnersCount !== undefined) {
 				// Split start: redemption exists from the start with every seat held, and fills
 				// as players go out of main's first two losers rounds. Its results wait in the
 				// queue until it is full and on StartGG.
-				tournament.brackets.redemption = prebuildSplitRedemption(mainBracket, lastRoundOpponents);
+				tournament.brackets.redemption = prebuildSplitRedemption(mainBracket, lastRoundOpponents, wins);
 				if (!tournament.startggSync) tournament.startggSync = { splitConfirmed: false, pendingBracketMatchIds: [], errors: [] };
 				tournament.startggSync.redemptionHeld = true;
 				tournament.startggSync.mainBracketPushed = false;

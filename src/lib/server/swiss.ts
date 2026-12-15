@@ -1134,6 +1134,111 @@ export function generateBracket(
 }
 
 /**
+ * Seat players so each opening set is between equals: Swiss within a group, in order.
+ *
+ * `items` come best first; `group` is higher for better groups (Swiss wins). Seats with
+ * a bye (`singles`) go to the best items, as a bracket would give them. The rest pair the
+ * way a Swiss round does: inside a group the best meets the worst it hasn't met (`clash`),
+ * and an odd one out drops to meet the next group. Pairs then fill `pairs` (seat numbers,
+ * strongest pair of seats first), the better player taking the top seat.
+ */
+export function seatByGroup<T>(
+	items: T[],
+	group: (t: T) => number,
+	clash: (a: T, b: T) => boolean,
+	pairs: [number, number][],
+	singles: number[]
+): Map<T, number> {
+	const seatOf = new Map<T, number>();
+	const sortedSingles = [...singles].sort((a, b) => a - b);
+	sortedSingles.forEach((seat, i) => seatOf.set(items[i], seat));
+	const rest = items.slice(sortedSingles.length);
+	const groups: T[][] = [];
+	for (const t of rest) {
+		const last = groups.at(-1);
+		if (last && group(last[0]) === group(t)) last.push(t);
+		else groups.push([t]);
+	}
+	// Groups best first, keeping each group's own order (rest is already best first).
+	groups.sort((a, b) => group(b[0]) - group(a[0]));
+	const made: [T, T][] = [];
+	const foldPair = (pool: T[]) => {
+		while (pool.length >= 2) {
+			const a = pool.shift()!;
+			let k = pool.length - 1;
+			while (k > 0 && clash(a, pool[k])) k--;
+			if (clash(a, pool[k])) k = pool.length - 1; // nobody clean: take the fold anyway
+			made.push([a, pool.splice(k, 1)[0]]);
+		}
+	};
+	let floater: T | undefined;
+	groups.forEach((g, gi) => {
+		const pool = [...g];
+		// Someone left over from the group above meets this group's best they haven't met.
+		if (floater !== undefined) {
+			const k = Math.max(0, pool.findIndex((t) => !clash(floater!, t)));
+			made.push([floater, pool.splice(k, 1)[0]]);
+			floater = undefined;
+		}
+		// An odd group sends its last player down to the next group.
+		if (pool.length % 2 === 1 && gi < groups.length - 1) floater = pool.pop();
+		foldPair(pool);
+	});
+	const seatPairs = [...pairs].map(([x, y]) => [Math.min(x, y), Math.max(x, y)] as const).sort((a, b) => a[0] - b[0]);
+	made.forEach(([a, b], i) => {
+		if (!seatPairs[i]) return;
+		seatOf.set(a, seatPairs[i][0]);
+		seatOf.set(b, seatPairs[i][1]);
+	});
+	return seatOf;
+}
+
+/**
+ * Opening sets of a bracket by seed: which seeds meet in the first losers round, and which
+ * losers-side seeds skip it. The layout depends only on the seeds, never on who has them.
+ */
+function openingLosersSeats(n: number, winnersCount: number | undefined, name: string): { pairs: [number, number][]; singles: number[] } {
+	const stand = Array.from({ length: n }, (_, i) => ({ entrantId: `${HELD_SEAT}${i + 1}`, seed: i + 1 }));
+	const layout = generateBracket(name, stand, [], undefined, undefined, winnersCount);
+	const seatNum = (id: string) => Number(id.slice(HELD_SEAT.length));
+	const pairs = layout.matches
+		.filter((m) => m.round === -1 && !m.winnerId && m.topPlayerId && m.bottomPlayerId)
+		.map((m) => [seatNum(m.topPlayerId!), seatNum(m.bottomPlayerId!)] as [number, number]);
+	const inPairs = new Set(pairs.flat());
+	const first = (winnersCount ?? 0) + 1;
+	const singles = Array.from({ length: n - first + 1 }, (_, i) => first + i).filter((x) => !inPairs.has(x));
+	return { pairs, singles };
+}
+
+/**
+ * Split start: seed the losers side so its first round plays like one more Swiss round,
+ * 0-3 against 0-3 and 1-2 against 1-2, instead of the best 1-2 against the worst 0-3
+ * (#160 opened with Dokiume, 0-3, against Dantotto, 1-2). The winners side keeps the
+ * standings order, moved only to dodge a rematch.
+ */
+export function orderLosersStartByRecord(
+	players: { entrantId: string; seed: number }[],
+	winnersCount: number,
+	wins: Map<string, number>,
+	met: Map<string, Set<string>>
+): { entrantId: string; seed: number }[] {
+	const n = players.length;
+	if (winnersCount < 2 || winnersCount >= n) return players;
+	const base = met.size ? orderAvoidingSplitRematches('main', players, [], winnersCount, met) : [...players].sort((a, b) => a.seed - b.seed);
+	const losers = base.filter((p) => p.seed > winnersCount).map((p) => p.entrantId);
+	const { pairs, singles } = openingLosersSeats(n, winnersCount, 'main');
+	const seatOf = seatByGroup(
+		losers,
+		(id) => wins.get(id) ?? 0,
+		(a, b) => !!met.get(a)?.has(b),
+		pairs,
+		singles
+	);
+	return base.map((p) => (p.seed > winnersCount ? { entrantId: p.entrantId, seed: seatOf.get(p.entrantId) ?? p.seed } : p))
+		.sort((a, b) => a.seed - b.seed);
+}
+
+/**
  * Reorder seeds so a split-start bracket doesn't open with a set two players just played.
  *
  * Tries swapping one of the two with a nearby seed and keeps the closest swap that leaves
@@ -1566,7 +1671,11 @@ function playedEarlyLosersSets(main: BracketState): BracketMatch[] {
  * of the seed expected to lose that set if favourites win everywhere. That is what lets a
  * player be seated the moment their own set ends, without waiting for the rest of the round.
  */
-function planSplitRedemption(main: BracketState, met?: Map<string, Set<string>>): { seed: number; fromMatchId: string }[] {
+function planSplitRedemption(
+	main: BracketState,
+	met?: Map<string, Set<string>>,
+	wins?: Map<string, number>
+): { seed: number; fromMatchId: string }[] {
 	const cutoff = main.redemptionCutoffRound ?? -1;
 	const sets = playedEarlyLosersSets(main);
 	const seedOf = new Map(main.players.map((p) => [p.entrantId, p.seed]));
@@ -1590,9 +1699,53 @@ function planSplitRedemption(main: BracketState, met?: Map<string, Set<string>>)
 			a.matchIndex - b.matchIndex
 		)
 		.map((m, i) => ({ seed: i + 1, fromMatchId: m.id }));
-	if (!met?.size) return plan;
 	const side = new Map(sets.map((m) => [m.id, startsInWinners(m)]));
-	return planAvoidingSwissRematches(main, plan, side, seedOf, met);
+	const byRecord = wins?.size ? seatRedemptionLosersByRecord(main, plan, side, seedOf, wins, met ?? new Map()) : plan;
+	if (!met?.size) return byRecord;
+	// Seats already paired by record keep their pairing: only the winners side moves here.
+	return planAvoidingSwissRematches(main, byRecord, side, seedOf, met, byRecord !== plan);
+}
+
+/**
+ * Redemption's losers side opens like one more Swiss round: the seats fed by main losers
+ * round 1 are paired by the Swiss record of the player likely to arrive (the worse seed of
+ * that main set), so 0-4 meets 0-4 and 1-3 meets 1-3. The winners side is left as it is,
+ * since who arrives there depends on two sets still to be played.
+ */
+function seatRedemptionLosersByRecord(
+	main: BracketState,
+	plan: { seed: number; fromMatchId: string }[],
+	side: Map<string, boolean>,
+	seedOf: Map<string, number>,
+	wins: Map<string, number>,
+	met: Map<string, Set<string>>
+): { seed: number; fromMatchId: string }[] {
+	const inWinners = plan.filter((a) => side.get(a.fromMatchId)).length;
+	if (inWinners < 2 || inWinners >= plan.length) return plan;
+	const byId = new Map(main.matches.map((m) => [m.id, m]));
+	const likelyLoser = (fromMatchId: string) => {
+		const m = byId.get(fromMatchId);
+		if (!m?.topPlayerId || !m.bottomPlayerId) return undefined;
+		return (seedOf.get(m.topPlayerId) ?? 999) > (seedOf.get(m.bottomPlayerId) ?? 999) ? m.topPlayerId : m.bottomPlayerId;
+	};
+	const losersSide = plan.filter((a) => !side.get(a.fromMatchId));
+	// Only when every one of those main sets already has its two players.
+	if (losersSide.some((a) => !likelyLoser(a.fromMatchId))) return plan;
+	const { pairs, singles } = openingLosersSeats(plan.length, inWinners, 'redemption');
+	// Best first, as seatByGroup expects: most Swiss wins, then the better main seed.
+	const ranked = losersSide.map((a) => a.fromMatchId).sort((x, y) =>
+		(wins.get(likelyLoser(y)!) ?? 0) - (wins.get(likelyLoser(x)!) ?? 0) ||
+		(seedOf.get(likelyLoser(x)!) ?? 999) - (seedOf.get(likelyLoser(y)!) ?? 999));
+	const seatOf = seatByGroup(
+		ranked,
+		(id) => wins.get(likelyLoser(id)!) ?? 0,
+		(x, y) => !!met.get(likelyLoser(x)!)?.has(likelyLoser(y)!),
+		pairs,
+		singles
+	);
+	return plan
+		.map((a) => (side.get(a.fromMatchId) ? a : { seed: seatOf.get(a.fromMatchId) ?? a.seed, fromMatchId: a.fromMatchId }))
+		.sort((a, b) => a.seed - b.seed);
 }
 
 /**
@@ -1610,7 +1763,8 @@ function planAvoidingSwissRematches(
 	plan: { seed: number; fromMatchId: string }[],
 	side: Map<string, boolean>,
 	seedOf: Map<string, number>,
-	met: Map<string, Set<string>>
+	met: Map<string, Set<string>>,
+	winnersSideOnly = false
 ): { seed: number; fromMatchId: string }[] {
 	const byId = new Map(main.matches.map((m) => [m.id, m]));
 	const likelyLosers = (fromMatchId: string): [string, number][] => {
@@ -1645,6 +1799,7 @@ function planAvoidingSwissRematches(
 		for (let i = 0; i < order.length; i++) {
 			for (let j = i + 1; j <= Math.min(order.length - 1, i + 2); j++) {
 				if (side.get(order[i]) !== side.get(order[j])) continue;
+				if (winnersSideOnly && !side.get(order[i])) continue;
 				if (Math.abs(j - start.get(order[i])!) > 2 || Math.abs(i - start.get(order[j])!) > 2) continue;
 				[order[i], order[j]] = [order[j], order[i]];
 				const r = risk();
@@ -1657,6 +1812,11 @@ function planAvoidingSwissRematches(
 		current = best.r;
 	}
 	return order.map((fromMatchId, i) => ({ seed: i + 1, fromMatchId }));
+}
+
+/** Each player's Swiss wins, from the final standings. */
+export function swissWins(standings: FinalStanding[] | undefined): Map<string, number> {
+	return new Map((standings ?? []).map((s) => [s.entrantId, s.wins]));
 }
 
 /** Everyone each player met in the finished Swiss rounds, both ways round. */
@@ -1680,8 +1840,12 @@ const HELD_SEAT = 'seat-';
  * Split-start main bracket: build redemption up front with every seat held for a player
  * who is still to go out of main. `seatSplitRedemptionArrivals` fills the seats.
  */
-export function prebuildSplitRedemption(main: BracketState, met?: Map<string, Set<string>>): BracketState {
-	const plan = planSplitRedemption(main, met);
+export function prebuildSplitRedemption(
+	main: BracketState,
+	met?: Map<string, Set<string>>,
+	wins?: Map<string, number>
+): BracketState {
+	const plan = planSplitRedemption(main, met, wins);
 	const cutoff = main.redemptionCutoffRound ?? -1;
 	const round = new Map(main.matches.map((m) => [m.id, m.round]));
 	const inWinners = cutoff < -1 ? plan.filter((a) => round.get(a.fromMatchId) === cutoff).length : 0;

@@ -13,7 +13,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	generateBracket, reportBracketMatch, computeBracketRecords,
-	isSplitRedemptionReady, generateSplitRedemption, prebuildSplitRedemption, seatSplitRedemptionArrivals, isAwaitingArrivals
+	isSplitRedemptionReady, generateSplitRedemption, prebuildSplitRedemption, seatSplitRedemptionArrivals, isAwaitingArrivals,
+	seatByGroup, orderLosersStartByRecord
 } from './swiss';
 import { computeWaves, dependencyRoundOrder } from '$lib/waves';
 import type { BracketState } from '$lib/types/tournament';
@@ -240,6 +241,44 @@ describe('split-start bracket', () => {
 		// Same seats and sides: only which main set feeds which seed changed.
 		expect(red.arrivals!.map((x) => x.seed)).toEqual(prebuildSplitRedemption(main).arrivals!.map((x) => x.seed));
 		expect(new Set(red.arrivals!.map((x) => x.fromMatchId))).toEqual(new Set(prebuildSplitRedemption(main).arrivals!.map((x) => x.fromMatchId)));
+	});
+
+	it('seatByGroup pairs inside a group, floats an odd player down, and avoids a clash', () => {
+		// a b c (2 wins), d e f g h (1 win); b and c met before.
+		const wins: Record<string, number> = { a: 2, b: 2, c: 2, d: 1, e: 1, f: 1, g: 1, h: 1 };
+		const met = new Set(['a:c', 'c:a']);
+		const seats = seatByGroup(Object.keys(wins), (x) => wins[x], (x, y) => met.has(`${x}:${y}`),
+			[[1, 8], [2, 7], [3, 6], [4, 5]], []);
+		const pairOf = (x: string) => {
+			const s = seats.get(x)!;
+			return [...seats].find(([y, t]) => y !== x && t === 9 - s)![0];
+		};
+		expect(pairOf('a')).toBe('b'); // a would fold onto c, but they met
+		expect(wins[pairOf('c')]).toBe(1); // c floats down to the best one-win player
+		expect(pairOf('c')).toBe('d');
+		expect(new Set(seats.values()).size).toBe(8);
+	});
+
+	it('a split start opens the losers side record against record, and keeps the sides', () => {
+		const players = Array.from({ length: 32 }, (_, i) => ({ entrantId: `p${i + 1}`, seed: i + 1 }));
+		// Standings 17-28 went 1-2, 29-32 went 0-3.
+		const wins = new Map(players.map((p) => [p.entrantId, p.seed <= 4 ? 3 : p.seed <= 16 ? 2 : p.seed <= 28 ? 1 : 0]));
+		const order = orderLosersStartByRecord(players, 16, wins, new Map());
+		expect(order.map((p) => p.seed)).toEqual(players.map((p) => p.seed));
+		for (const p of order) expect(p.seed <= 16).toBe(Number(p.entrantId.slice(1)) <= 16);
+		const b = generateBracket('main', order, [], undefined, undefined, 16);
+		const l1 = b.matches.filter((m) => m.round === -1 && m.topPlayerId && m.bottomPlayerId);
+		expect(l1).toHaveLength(8);
+		for (const m of l1) expect(wins.get(m.topPlayerId!)).toBe(wins.get(m.bottomPlayerId!));
+		// Redemption's losers side then opens 0-4 v 0-4 and 1-3 v 1-3 (likely arrivals).
+		const red = prebuildSplitRedemption(b, new Map(), wins);
+		const byId = new Map(b.matches.map((m) => [m.id, m]));
+		const from = new Map(red.arrivals!.map((a) => [a.seed, a.fromMatchId]));
+		const recordOf = (seed: number) => { const m = byId.get(from.get(seed)!)!; return m.round === -1 ? wins.get(m.topPlayerId!) : undefined; };
+		const openers = red.matches.filter((m) => m.topPendingSeed && m.bottomPendingSeed).map((m) => [recordOf(m.topPendingSeed!), recordOf(m.bottomPendingSeed!)]);
+		const fromLosers = openers.filter(([x, y]) => x !== undefined && y !== undefined);
+		expect(fromLosers.length).toBeGreaterThan(0);
+		for (const [x, y] of fromLosers) expect(x).toBe(y);
 	});
 
 	it('24 players: redemption takes the 12 early exits, later exits in winners', () => {
