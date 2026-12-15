@@ -1900,7 +1900,99 @@ export function prebuildSplitRedemption(
 		}
 		return out;
 	});
-	return { ...full, players: [], matches, winnersCount, redemptionCutoffRound: undefined, arrivals: plan };
+	// Winners-side opening sets wait for their players, whose records can't be planned for.
+	const seatOnArrival = winnersCount !== undefined && wins
+		? {
+			matchIds: matches.filter((m) => m.round > 0 && m.topPendingSeed !== undefined && m.bottomPendingSeed !== undefined).map((m) => m.id),
+			wins: Object.fromEntries(wins),
+			met: [...(met ?? new Map<string, Set<string>>())].flatMap(([a, set]) => [...set].filter((b) => a < b).map((b) => `${a}|${b}`))
+		}
+		: undefined;
+	return {
+		...full, players: [], matches, winnersCount, redemptionCutoffRound: undefined, arrivals: plan,
+		...(seatOnArrival?.matchIds.length ? { seatOnArrival } : {})
+	};
+}
+
+/**
+ * Seats for the players main has just sent to redemption's winners side: each joins a
+ * waiting player with the same record tonight (not a Swiss opponent), or else opens an empty
+ * set to wait for one. Only when no one of their record can still come does a player take
+ * the closest record instead. Done by swapping which main set each held seat waits for,
+ * so every seat still names where its player comes from.
+ */
+function chooseArrivalSeats(main: BracketState, redemption: BracketState, matches: BracketMatch[], arrivals: { seed: number; fromMatchId: string; entrantId?: string }[]): void {
+	const how = redemption.seatOnArrival;
+	if (!how) return;
+	const mainById = new Map(main.matches.map((m) => [m.id, m]));
+	const loserOf = (id: string) => {
+		const m = mainById.get(id);
+		if (!m?.winnerId || !m.topPlayerId || !m.bottomPlayerId) return undefined;
+		return m.winnerId === m.topPlayerId ? m.bottomPlayerId : m.topPlayerId;
+	};
+	const sets = how.matchIds.map((id) => matches.find((m) => m.id === id)).filter(Boolean) as BracketMatch[];
+	const seedsOf = (m: BracketMatch) => {
+		const own = arrivals.filter((a) => a.seed === m.topPendingSeed || a.seed === m.bottomPendingSeed || (a.entrantId && (a.entrantId === m.topPlayerId || a.entrantId === m.bottomPlayerId)));
+		return own.map((a) => a.seed);
+	};
+	const setSeeds = new Map(sets.map((m) => [m.id, seedsOf(m)]));
+	const floating = new Set([...setSeeds.values()].flat());
+	const bySeed = new Map(arrivals.map((a) => [a.seed, a]));
+	// Who sits in each seat now, counting the ones chosen in this call.
+	const sitting = new Map<number, string>();
+	for (const a of arrivals) if (a.entrantId) sitting.set(a.seed, a.entrantId);
+	// Seats chosen live, being replayed by an undo: held for who sat there.
+	const pinned = how.pinned ?? {};
+	for (const a of arrivals) if (!a.entrantId && pinned[a.fromMatchId]) sitting.set(a.seed, pinned[a.fromMatchId]);
+
+	// Wins tonight, Swiss and main together: the record a Swiss round would pair on. A 2-1
+	// out of winners and a 1-2 who won a losers set have both won twice.
+	const mainWins = new Map<string, number>();
+	for (const m of main.matches) {
+		if (m.winnerId && m.topPlayerId && m.bottomPlayerId) mainWins.set(m.winnerId, (mainWins.get(m.winnerId) ?? 0) + 1);
+	}
+	const wins = (id: string) => (how.wins[id] ?? 0) + (mainWins.get(id) ?? 0);
+	const met = new Set(how.met);
+	const haveMet = (a: string, b: string) => met.has(a < b ? `${a}|${b}` : `${b}|${a}`);
+	// Records the still-open sources could send: both players of a set being played, or anything.
+	const couldStillCome = (record: number, except: number) => arrivals.some((a) => {
+		if (!floating.has(a.seed) || sitting.has(a.seed) || a.seed === except) return false;
+		const out = loserOf(a.fromMatchId);
+		if (out) return wins(out) === record; // decided, seated later in this same call
+		const m = mainById.get(a.fromMatchId);
+		if (!m?.topPlayerId || !m.bottomPlayerId) return true;
+		return wins(m.topPlayerId) === record || wins(m.bottomPlayerId) === record;
+	});
+
+	// In the order they went out. A swap moves a source to another seat, so look each up afresh.
+	const fresh = arrivals
+		.filter((a) => floating.has(a.seed) && !a.entrantId && loserOf(a.fromMatchId) && !pinned[a.fromMatchId])
+		.map((a) => a.fromMatchId)
+		.sort((a, b) => (mainById.get(a)!.reportedAt ?? 0) - (mainById.get(b)!.reportedAt ?? 0));
+	for (const source of fresh) {
+		const arrival = arrivals.find((a) => a.fromMatchId === source)!;
+		const who = loserOf(arrival.fromMatchId)!;
+		const r = wins(who);
+		const lone: { seat: number; with: string }[] = [];
+		const empty: number[] = [];
+		for (const seeds of setSeeds.values()) {
+			const taken = seeds.filter((s) => sitting.has(s));
+			const open = seeds.filter((s) => !sitting.has(s));
+			if (taken.length === 1 && open.length === 1) lone.push({ seat: open[0], with: sitting.get(taken[0])! });
+			else if (taken.length === 0 && open.length) empty.push(Math.min(...open));
+		}
+		const closest = (xs: typeof lone) => [...xs].sort((a, b) =>
+			Number(haveMet(who, a.with)) - Number(haveMet(who, b.with)) || Math.abs(wins(a.with) - r) - Math.abs(wins(b.with) - r))[0];
+		const same = lone.find((l) => wins(l.with) === r && !haveMet(who, l.with));
+		// Someone who can't get their record any more, unless they're a Swiss opponent and an empty set is free.
+		const stuck = lone.filter((l) => (!couldStillCome(wins(l.with), arrival.seed) || !couldStillCome(r, arrival.seed)) && !(empty.length && haveMet(who, l.with)));
+		const seat = same?.seat ?? (stuck.length ? closest(stuck)!.seat : empty.length ? empty[0] : lone.length ? closest(lone)!.seat : arrival.seed);
+		if (seat !== arrival.seed) {
+			const other = bySeed.get(seat)!;
+			[other.fromMatchId, arrival.fromMatchId] = [arrival.fromMatchId, other.fromMatchId];
+		}
+		sitting.set(seat, who);
+	}
 }
 
 /**
@@ -1920,6 +2012,7 @@ export function seatSplitRedemptionArrivals(
 	let players = [...redemption.players];
 	const conflicts: string[] = [];
 	let seated = 0;
+	chooseArrivalSeats(main, redemption, matches, arrivals);
 
 	for (const arrival of arrivals) {
 		const from = mainById.get(arrival.fromMatchId);

@@ -215,6 +215,17 @@ export interface BracketState {
 	 * exists from the moment main does and players are seated as they go out.
 	 */
 	arrivals?: { seed: number; fromMatchId: string; entrantId?: string }[];
+	/**
+	 * Winners-side opening sets of such a redemption, filled as players arrive rather than
+	 * by a plan: who loses main's later losers sets can't be known ahead, so each arrival
+	 * joins a waiting player with the same record tonight. With the Swiss wins and Swiss
+	 * opponents (as "a|b" pairs) that decide it.
+	 */
+	seatOnArrival?: {
+		matchIds: string[]; wins: Record<string, number>; met: string[];
+		/** Undo only: main set → who already sat there, so a replay keeps the seats chosen live. */
+		pinned?: Record<string, string>;
+	};
 }
 
 /** Standings used during Swiss pairing */

@@ -63,6 +63,25 @@ export function carryResultsForward(restored: TournamentState, current: Tourname
 		}
 	}
 
+	// Redemption seats chosen as players arrived depend on the order main results were
+	// saved, which a replay can't know: give each seat the main set it took live, and hold
+	// it for that player, so redemption results find the same pairs.
+	const red = state.brackets?.redemption;
+	const liveRed = current.brackets?.redemption;
+	if (red?.seatOnArrival && red.arrivals && liveRed?.arrivals) {
+		const arrivals = red.arrivals.map((a) => ({ ...a }));
+		const pinned: Record<string, string> = {};
+		for (const live of liveRed.arrivals) {
+			if (!live.entrantId) continue;
+			const seat = arrivals.find((a) => a.seed === live.seed);
+			const holder = arrivals.find((a) => a.fromMatchId === live.fromMatchId);
+			if (!seat || !holder || seat.entrantId || holder.entrantId) continue;
+			[seat.fromMatchId, holder.fromMatchId] = [holder.fromMatchId, seat.fromMatchId];
+			pinned[live.fromMatchId] = live.entrantId;
+		}
+		state.brackets!.redemption = { ...red, arrivals, seatOnArrival: { ...red.seatOnArrival, pinned } };
+	}
+
 	// ── Brackets, in the order the results were entered ──
 	const pending: { name: 'main' | 'redemption'; m: BracketMatch }[] = [];
 	for (const name of ['main', 'redemption'] as const) {
@@ -128,6 +147,13 @@ export function carryResultsForward(restored: TournamentState, current: Tourname
 		left = stillLeft;
 	}
 	for (const { name, m } of left) lost.push(label(m, `${name} bracket`));
+
+	// Pins only steer the replay; later arrivals choose freely again.
+	const seated = state.brackets?.redemption;
+	if (seated?.seatOnArrival?.pinned) {
+		const { pinned: _done, ...rest } = seated.seatOnArrival;
+		state.brackets!.redemption = { ...seated, seatOnArrival: rest };
+	}
 
 	// Players are standing at the stations the hub sent them to, so an open set that is the
 	// same set now keeps that station; any other open set gets one afresh below.
