@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { vancouverWallClock } from '$lib/vancouver-time';
+
 	let { data } = $props();
 
 	const HUB_URL = 'https://start.gg/hub/microspacing';
@@ -6,12 +8,10 @@
 	const fmt = (n: number) => n.toLocaleString('en-US');
 
 	function eventDate(startAt: number): string {
-		// Shown the way StartGG shows it. Event times are stored so that StartGG's page reads
-		// the intended hour, and StartGG still prints Vancouver with the pre-2026 rules, which
-		// Los Angeles still follows. Asking for Vancouver here would show an up-to-date
-		// browser 7:00 PM for a 6:00 PM event in winter (see startggDisplayTimeToUnix).
-		return new Date(startAt * 1000).toLocaleString('en-US', {
-			timeZone: 'America/Los_Angeles',
+		// Vancouver's clock read as UTC: a browser with old timezone data would put a winter
+		// event an hour early if asked for America/Vancouver.
+		return vancouverWallClock(new Date(startAt * 1000)).toLocaleString('en-US', {
+			timeZone: 'UTC',
 			weekday: 'long',
 			month: 'long',
 			day: 'numeric',
